@@ -1,0 +1,209 @@
+//
+//  GPTKSettingsSection.swift
+//  Whisky
+//
+//  This file is part of Whisky.
+//
+//  Whisky is free software: you can redistribute it and/or modify it under the terms
+//  of the GNU General Public License as published by the Free Software Foundation,
+//  either version 3 of the License, or (at your option) any later version.
+//
+//  Whisky is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+//  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//  See the GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License along with Whisky.
+//  If not, see https://www.gnu.org/licenses/.
+//
+
+import SwiftUI
+import UniformTypeIdentifiers
+import GalvadosKit
+
+struct GPTKSettingsSection: View {
+    @State private var storedRecord: GPTKStoreRecord?
+    @State private var runtimeCapable = false
+    @State private var readiness: D3DMetalReadiness = .available
+    @State private var showEngineNeeded = false
+    @State private var importing = false
+    @State private var showImporter = false
+    @State private var importError: String?
+    @State private var storeFailure: String?
+
+    var body: some View {
+        Section {
+            if let storedRecord {
+                LabeledContent("settings.gptk.version", value: storedRecord.gptkVersion)
+                if let storeFailure {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("settings.gptk.unverified", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(storeFailure)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Text("settings.gptk.status.none")
+                    .foregroundStyle(.secondary)
+                importHelp
+            }
+
+            if readiness.needsCapableEngine {
+                engineNeededNote
+            }
+
+            HStack {
+                Button("settings.gptk.import") {
+                    showImporter = true
+                }
+                .disabled(importing)
+
+                if importing {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+
+                if storedRecord != nil {
+                    Button("settings.gptk.remove", role: .destructive) {
+                        removePayload()
+                    }
+                    .disabled(importing)
+                }
+            }
+        } header: {
+            Text("settings.gptk")
+        } footer: {
+            if runtimeCapable {
+                Text("settings.gptk.capability.ok")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            storeFailure = await Task.detached(priority: .utility) {
+                let verdict = GPTKImporter.verifyStoredPayload()
+                GPTKImporter.deployStoredPayloadIfCapable()
+                guard case let .failed(reason) = verdict else { return nil }
+                return reason
+            }.value
+            refresh()
+        }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.diskImage, .folder, .applicationBundle]
+        ) { result in
+            guard case let .success(url) = result else { return }
+            importPayload(from: url)
+        }
+        .alert(
+            "settings.gptk.import.failed",
+            isPresented: .init(
+                get: { importError != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        importError = nil
+                    }
+                }
+            )
+        ) {
+            Button("button.ok", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
+        }
+        .alert("settings.gptk.imported.engineNeeded.title", isPresented: $showEngineNeeded) {
+            Button("button.ok", role: .cancel) {}
+        } message: {
+            Text("settings.gptk.imported.engineNeeded.message")
+        }
+    }
+
+    private var importHelp: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("settings.gptk.import.help")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let url = URL(string: "https://developer.apple.com/games/game-porting-toolkit/") {
+                Link("settings.gptk.download", destination: url)
+                    .font(.callout)
+            }
+        }
+    }
+
+    private var engineNeededNote: some View {
+        let message: LocalizedStringKey = readiness == .engineNotCapable && storeFailure == nil
+            ? "settings.gptk.engine.needed"
+            : "settings.gptk.engine.alsoNeeded"
+        return Label(message, systemImage: "info.circle")
+            .font(.callout)
+    }
+
+    private func refresh() {
+        storedRecord = GPTKImporter.storedRecord()
+        runtimeCapable = GPTKImporter.isRuntimeGPTKCapable()
+        readiness = D3DMetalReadiness.current()
+    }
+
+    private func importPayload(from url: URL) {
+        importing = true
+        Task.detached(priority: .userInitiated) {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+
+            var mounts: [URL] = []
+            do {
+                let resolved = try GPTKDiskImage.resolvePayload(at: url)
+                mounts = resolved.mounts
+                let payload = try GPTKImporter.validatePayload(at: resolved.libRoot)
+                try GPTKImporter.importPayload(payload)
+                if GPTKImporter.isRuntimeGPTKCapable() {
+                    try GPTKImporter.deployStoredPayload()
+                }
+                for mount in mounts.reversed() {
+                    GPTKDiskImage.detach(mount)
+                }
+                await MainActor.run {
+                    importing = false
+                    storeFailure = nil
+                    refresh()
+                    showEngineNeeded = readiness.needsCapableEngine
+                }
+            } catch {
+                for mount in mounts.reversed() {
+                    GPTKDiskImage.detach(mount)
+                }
+                await MainActor.run {
+                    importing = false
+                    importError = error.localizedDescription
+                    refresh()
+                }
+            }
+        }
+    }
+
+    private func removePayload() {
+        Task.detached(priority: .userInitiated) {
+            let failure: String?
+            do {
+                try GPTKImporter.removeDeployedPayload()
+                try GPTKImporter.removeStore()
+                failure = nil
+            } catch {
+                failure = error.localizedDescription
+            }
+            await MainActor.run {
+                if let failure {
+                    importError = failure
+                } else {
+                    storeFailure = nil
+                }
+                refresh()
+            }
+        }
+    }
+}

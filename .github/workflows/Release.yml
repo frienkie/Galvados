@@ -1,0 +1,227 @@
+name: Build & Release DMG
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'app-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag / version (e.g. v2.3.5; defaults to MARKETING_VERSION)'
+        required: false
+        type: string
+      runtime_tag:
+        description: 'Release tag hosting Libraries.tar.xz (auto-detected if empty)'
+        required: false
+        type: string
+      runtime_url:
+        description: 'Direct download URL for Libraries.tar.xz (optional override)'
+        required: false
+        type: string
+      publish_release:
+        description: 'Publish DMG to GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  XCODE_VERSION: 'latest-stable'
+
+jobs:
+  release-dmg:
+    name: Build & Package Galvados DMG
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
+
+      - name: Cache SPM Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData/*/SourcePackages
+            .build
+            GalvadosKit/.build
+          key: ${{ runner.os }}-release-spm-${{ hashFiles('**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-release-spm-
+
+      - name: Resolve version and release tag
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            RAW_TAG="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            RAW_TAG="${{ inputs.version }}"
+          else
+            PROJECT_VER="$(awk -F' = ' '/MARKETING_VERSION = / { gsub(/;/, "", $2); print $2; exit }' Galvados.xcodeproj/project.pbxproj | xargs)"
+            RAW_TAG="v${PROJECT_VER:-2.3.5}"
+          fi
+
+          VERSION_NUM="${RAW_TAG#app-}"
+          VERSION_NUM="${VERSION_NUM#v}"
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION_NUM}" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=Galvados-${VERSION_NUM}.dmg" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${RAW_TAG}, version: ${VERSION_NUM}"
+
+      - name: Fetch offline Wine runtime (Libraries.tar.xz)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNTIME_TAG: ${{ inputs.runtime_tag }}
+          RUNTIME_URL: ${{ inputs.runtime_url || vars.RUNTIME_TARBALL_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p GalvadosWine
+          TARGET="GalvadosWine/Libraries.tar.xz"
+
+          if [[ -f "$TARGET" ]] && (( $(wc -c < "$TARGET") >= 50000000 )); then
+            echo "Using Libraries.tar.xz already present in workspace"
+          elif [[ -n "${RUNTIME_URL:-}" ]]; then
+            echo "Downloading Libraries.tar.xz from custom URL..."
+            curl -fL --retry 3 --retry-delay 5 -o "$TARGET" "$RUNTIME_URL"
+          else
+            if [[ -z "${RUNTIME_TAG:-}" ]]; then
+              echo "Auto-detecting latest GitHub Release containing Libraries.tar.xz..."
+              RUNTIME_TAG="$(gh api "repos/${{ github.repository }}/releases?per_page=50" \
+                --jq '[.[] | select(any(.assets[]?; .name == "Libraries.tar.xz"))][0].tag_name // empty')"
+            fi
+
+            if [[ -z "${RUNTIME_TAG:-}" ]]; then
+              echo "::error::Could not find Libraries.tar.xz in any GitHub Release of ${{ github.repository }}."
+              echo "Please upload GalvadosWine/Libraries.tar.xz to a release first, e.g.:"
+              echo "  gh release create runtime-v4.8.5 GalvadosWine/Libraries.tar.xz --title \"Runtime v4.8.5\" --prerelease"
+              exit 1
+            fi
+
+            echo "Downloading Libraries.tar.xz from release '${RUNTIME_TAG}'..."
+            gh release download "$RUNTIME_TAG" \
+              --repo "${{ github.repository }}" \
+              --pattern "Libraries.tar.xz" \
+              --dir GalvadosWine \
+              --clobber
+          fi
+
+          SIZE=$(wc -c < "$TARGET" | xargs)
+          echo "Fetched Libraries.tar.xz size: ${SIZE} bytes"
+          if (( SIZE < 50000000 )); then
+            echo "::error::GalvadosWine/Libraries.tar.xz is smaller than 50 MB (${SIZE} bytes); aborting."
+            exit 1
+          fi
+
+      - name: Build Galvados (Release)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project Galvados.xcodeproj \
+            -scheme Galvados \
+            -configuration Release \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Verify embedded offline runtime & ad-hoc sign Galvados.app
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release/Galvados.app"
+          if [[ ! -d "$APP_PATH" ]]; then
+            echo "::error::Galvados.app not found at $APP_PATH"
+            exit 1
+          fi
+
+          BUNDLED_TARBALL="$APP_PATH/Contents/Resources/Libraries.tar.xz"
+          if [[ ! -f "$BUNDLED_TARBALL" ]]; then
+            echo "::error::Libraries.tar.xz was not bundled inside Galvados.app/Contents/Resources/"
+            exit 1
+          fi
+          BUNDLED_SIZE=$(wc -c < "$BUNDLED_TARBALL" | xargs)
+          if (( BUNDLED_SIZE < 50000000 )); then
+            echo "::error::Bundled Libraries.tar.xz is too small (${BUNDLED_SIZE} bytes)"
+            exit 1
+          fi
+
+          for required in \
+            "$APP_PATH/Contents/Resources/GalvadosCmd" \
+            "$APP_PATH/Contents/Resources/cabextract" \
+            "$APP_PATH/Contents/Resources/AppIcon.icns" \
+            "$APP_PATH/Contents/PlugIns/GalvadosThumbnail.appex"
+          do
+            if [[ ! -e "$required" ]]; then
+              echo "::error::Missing bundled artifact: $required"
+              exit 1
+            fi
+          done
+
+          # Ensure clean ad-hoc signature across nested binaries and the app bundle
+          codesign --force --deep --sign - --timestamp=none "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          echo "Verified embedded offline runtime (${BUNDLED_SIZE} bytes) and app bundle signature."
+
+      - name: Package Galvados.dmg (with /Applications drag link)
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release/Galvados.app"
+          STAGING_DIR="build/dmg_staging"
+          DMG_NAME="${{ steps.meta.outputs.dmg_name }}"
+
+          rm -rf "$STAGING_DIR" "$DMG_NAME" "${DMG_NAME}.sha256"
+          mkdir -p "$STAGING_DIR"
+          cp -R "$APP_PATH" "$STAGING_DIR/Galvados.app"
+          ln -s /Applications "$STAGING_DIR/Applications"
+
+          hdiutil create \
+            -volname "Galvados" \
+            -srcfolder "$STAGING_DIR" \
+            -ov \
+            -format UDZO \
+            "$DMG_NAME"
+
+          # Mount and verify the DMG contains Galvados.app with offline Libraries.tar.xz
+          MOUNT_DIR="$(mktemp -d)"
+          hdiutil attach "$DMG_NAME" -mountpoint "$MOUNT_DIR" -nobrowse -readonly
+          trap 'hdiutil detach "$MOUNT_DIR" -quiet || true' EXIT
+          test -f "$MOUNT_DIR/Galvados.app/Contents/Resources/Libraries.tar.xz"
+          test -L "$MOUNT_DIR/Applications"
+          hdiutil detach "$MOUNT_DIR" -quiet
+          trap - EXIT
+
+          rm -rf "$STAGING_DIR"
+          shasum -a 256 "$DMG_NAME" | tee "${DMG_NAME}.sha256"
+
+      - name: Upload DMG workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Galvados-${{ steps.meta.outputs.version }}-dmg
+          path: |
+            ${{ steps.meta.outputs.dmg_name }}
+            ${{ steps.meta.outputs.dmg_name }}.sha256
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Galvados ${{ steps.meta.outputs.version }}
+          files: |
+            ${{ steps.meta.outputs.dmg_name }}
+            ${{ steps.meta.outputs.dmg_name }}.sha256
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

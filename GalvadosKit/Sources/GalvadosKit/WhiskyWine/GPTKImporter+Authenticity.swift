@@ -1,0 +1,128 @@
+//
+//  GPTKImporter+Authenticity.swift
+//  WhiskyKit
+//
+//  This file is part of Whisky.
+//
+//  Whisky is free software: you can redistribute it and/or modify it under the terms
+//  of the GNU General Public License as published by the Free Software Foundation,
+//  either version 3 of the License, or (at your option) any later version.
+//
+//  Whisky is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+//  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//  See the GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License along with Whisky.
+//  If not, see https://www.gnu.org/licenses/.
+//
+
+import Foundation
+import Security
+
+/// An Apple-built code object in a payload's `external/` folder.
+struct GPTKAppleCode: Sendable {
+    /// Its name in `external/`.
+    let name: String
+    /// The identifier Apple signs it as.
+    let identifier: String
+}
+
+/// The checks on the Mach-O half of a payload: the shared library and the
+/// D3DMetal framework, which every process in a bottle loads once the payload
+/// is deployed.
+extension GPTKImporter {
+    static let appleSignedCode = [
+        GPTKAppleCode(name: "libd3dshared.dylib", identifier: "com.apple.libd3dshared"),
+        GPTKAppleCode(name: "D3DMetal.framework", identifier: "com.apple.D3DMetal")
+    ]
+
+    /// Whether the code object at `url` (a Mach-O file or a bundle) carries a
+    /// valid Apple signature for `identifier`.
+    public static func isAppleSigned(_ url: URL, identifier: String) -> Bool {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode) == errSecSuccess,
+              let staticCode
+        else { return false }
+
+        var requirement: SecRequirement?
+        let requirementText = "identifier \"\(identifier)\" and anchor apple"
+        guard SecRequirementCreateWithString(requirementText as CFString, [], &requirement) == errSecSuccess,
+              let requirement
+        else { return false }
+
+        let flags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures))
+        let status = SecStaticCodeCheckValidity(staticCode, flags, requirement)
+        if status != errSecSuccess {
+            let name = url.lastPathComponent
+            logger.info("Apple signature check failed for \(name, privacy: .public): \(status, privacy: .public)")
+        }
+        return status == errSecSuccess
+    }
+
+    /// The first item under `external/` that Apple's signatures do not cover,
+    /// as a payload-relative path, or `nil` when everything there is Apple's
+    /// layout.
+    static func unsealedItem(inExternal external: URL) -> String? {
+        let framework = external.appending(path: "D3DMetal.framework")
+        let versions = framework.appending(path: "Versions")
+        let sealed = versions.appending(path: "A")
+        let attributes = try? FileManager.default.attributesOfItem(atPath: external.path(percentEncoded: false))
+        guard attributes?[.type] as? FileAttributeType == .typeDirectory else {
+            return "external"
+        }
+        return firstUnexpectedItem(in: external, at: "external") { name, type, _ in
+            switch name {
+            case "libd3dshared.dylib": type == .typeRegular
+            case "D3DMetal.framework": type == .typeDirectory
+            default: false
+            }
+        } ?? firstUnexpectedItem(in: framework, at: "external/D3DMetal.framework") { name, type, link in
+            if name == "Versions" {
+                return type == .typeDirectory
+            }
+            return link == "Versions/Current/\(name)" || link == "Versions/A/\(name)"
+        } ?? firstUnexpectedItem(in: versions, at: "external/D3DMetal.framework/Versions") { name, type, link in
+            switch name {
+            case "A": type == .typeDirectory
+            case "Current": link == "A"
+            default: false
+            }
+        } ?? firstLinkOrSpecialFile(under: sealed, at: "external/D3DMetal.framework/Versions/A")
+    }
+
+    private static func firstLinkOrSpecialFile(under folder: URL, at path: String) -> String? {
+        var subfolders: [String] = []
+        let item = firstUnexpectedItem(in: folder, at: path) { name, type, _ in
+            if type == .typeDirectory {
+                subfolders.append(name)
+            }
+            return type == .typeRegular || type == .typeDirectory
+        }
+        return item ?? subfolders.lazy.compactMap { name in
+            firstLinkOrSpecialFile(under: folder.appending(path: name), at: "\(path)/\(name)")
+        }.first
+    }
+
+    private static func firstUnexpectedItem(
+        in folder: URL,
+        at path: String,
+        isExpected: (_ name: String, _ type: FileAttributeType?, _ link: String?) -> Bool
+    ) -> String? {
+        let fileManager = FileManager.default
+        guard let names = try? fileManager.contentsOfDirectory(atPath: folder.path(percentEncoded: false)) else {
+            return path
+        }
+        for name in names.sorted() {
+            let item = folder.appending(path: name).path(percentEncoded: false)
+            let type = (try? fileManager.attributesOfItem(atPath: item))?[.type] as? FileAttributeType
+            if name == ".DS_Store", type == .typeRegular {
+                continue
+            }
+            let link = type == .typeSymbolicLink ? try? fileManager.destinationOfSymbolicLink(atPath: item) : nil
+            if !isExpected(name, type, link) {
+                return "\(path)/\(name)"
+            }
+        }
+        return nil
+    }
+}
