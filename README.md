@@ -34,7 +34,7 @@
 - 🚀 **支持外部导入 GPTK** - 支持从外部导入 Apple Game Porting Toolkit（GPTK），解锁 D3DMetal 图形后端并扩展引擎兼容能力
 - ⚙️ **4 种 Direct3D 图形后端切换** - 支持在 `D3DMetal`、`DXMT`、`DXVK` 与 `WineD3D` 之间按需切换，兼顾现代 3D 引擎性能与老旧 2D 引擎兼容性
 - 🔍 **智能程序识别** - 自动扫描并智能识别游戏目录中的主执行程序，减少手动排查启动项与配置路径的繁琐操作
-- 🔤 **CJK 字体度量自动校准** - 内置 `WineCJKFontNormalizer`，首次初始化自动生成符合 Windows 排版标准（`tmInternalLeading == 0`）的 `WhiskySansCJK.ttc` 与 `WhiskyPanCJK.ttf`，赋予独立 `nameID=1` 避免被系统字体覆盖，彻底修复文字底部笔画裁切问题
+- 🔤 **CJK 字体度量自动校准** - 内置 `WineCJKFontNormalizer`，自动生成符合 Windows 排版标准（`tmInternalLeading == 0`）的独立度量字体，彻底解决 macOS 下运行 **AliceSoft**等视觉小说引擎时长期存在的[文字溢出与裁切问题](https://forum.gamer.com.tw/C.php?bsn=60446&snA=2084)
 - 🔄 **无感容器升级与刷新** - 通过 `WineBottleProvisioning`（v4）在启动游戏时自动刷新字体软链接与注册表映射，无需删除重建容器即可保留原有存档与配置
 - 📚 **原生 macOS 游戏库管理** - 基于 SwiftUI 构建，轻量流畅，支持集中收纳与快速启动本地视觉小说作品
 - 🌏 **中日文运行环境适配** - 便捷管理容器区域设置（Locale）与字体映射，减少老引擎乱码与字体回退问题
@@ -45,10 +45,10 @@
 
 | 图形后端 | 转换路径 | 主要支持版本 | 特点与适用场景 |
 | :--- | :--- | :--- | :--- |
-| **D3DMetal** | Direct3D → Metal | DX11 / DX12 | Apple GPTK 官方转换层（需外部导入 GPTK）；适合高负载 3D、Unreal 或新一代 DX11/12 引擎作品 |
+| **D3DMetal** | Direct3D → Metal | DX11 / DX12 | Apple GPTK 官方转换层（需外部导入 GPTK）；适合新一代 DX11/12 引擎作品（效率最优） |
 | **DXMT** | Direct3D → Metal | DX10 / DX11 | 开源 Metal 原生转换层，绕过 Vulkan 额外开销，轻量高效；适合 Unity 及现代 DX11 视觉小说引擎 |
-| **DXVK** | Direct3D → Vulkan (MoltenVK) | DX8 / DX9 / DX10 / DX11 | 生态成熟、兼容性均衡；适合绝大多数中后期 DX9～DX11 经典引擎作品 |
-| **WineD3D** | Direct3D → OpenGL / Vulkan | DirectDraw / DX1～DX11 | Wine 原生内置后端，对旧版接口支持最全；适合早期 2D 老引擎或在其余后端出现黑屏、花屏时作为兜底方案 |
+| **DXVK** | Direct3D → Vulkan | DX8 / DX9 / DX10 / DX11 | 生态成熟、兼容性均衡；适合绝大多数中后期 DX9～DX11 经典引擎作品 |
+| **WineD3D** | Direct3D → OpenGL | DirectDraw / DX1～DX11 | Wine 原生内置后端，对旧版接口支持最全；适合早期 2D 老引擎或在其余后端出现黑屏、花屏时作为兜底方案 |
 
 ## 截图
 
@@ -82,7 +82,7 @@
 
 1. 克隆仓库：
    ```bash
-   git clone [https://github.com/frienkie/Galvados.git](https://github.com/frienkie/Galvados.git)
+   git clone https://github.com/frienkie/Galvados.git
    cd Galvados
    ```
 2. 使用 Xcode 打开工程文件：
