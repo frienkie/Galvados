@@ -100,6 +100,7 @@ extension Bottle {
 
     private static func resolveStartMenuLinks(_ linkURLs: [URL], bottle: Bottle) -> [Program] {
         var startMenuPrograms: [Program] = []
+        let fileManager = FileManager.default
         for link in linkURLs {
             do {
                 if let program = ShellLinkHeader.getProgram(
@@ -107,9 +108,14 @@ extension Bottle {
                     handle: try FileHandle(forReadingFrom: link),
                     bottle: bottle
                 ) {
+                    // AppData/Roaming/Start Menu is shared across bottles: only ingest and
+                    // clean up shortcuts whose target executable actually exists in this bottle.
+                    guard fileManager.fileExists(atPath: program.url.path(percentEncoded: false)) else {
+                        continue
+                    }
                     if !startMenuPrograms.contains(where: { $0.url == program.url }) {
                         startMenuPrograms.append(program)
-                        try FileManager.default.removeItem(at: link)
+                        try fileManager.removeItem(at: link)
                     }
                 }
             } catch {

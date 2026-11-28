@@ -22,6 +22,7 @@ import GalvadosKit
 struct SettingsView: View {
     @AppStorage("killOnTerminate") var killOnTerminate = true
     @AppStorage("defaultBottleLocation") var defaultBottleLocation = BottleData.defaultBottleDir
+    @State private var sharedAppDataLocation: URL = BottleData.sharedAppDataDir
 
     var body: some View {
         Form {
@@ -41,6 +42,52 @@ struct SettingsView: View {
                     panel.begin { result in
                         if result == .OK, let url = panel.urls.first {
                             defaultBottleLocation = url
+                        }
+                    }
+                }
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading) {
+                        Text("settings.sharedAppData.path")
+                            .foregroundStyle(.primary)
+                        Text(sharedAppDataLocation.prettyPath())
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .truncationMode(.middle)
+                            .lineLimit(2)
+                            .help(sharedAppDataLocation.prettyPath())
+                    }
+                    Spacer()
+                    HStack(spacing: 8) {
+                        Button("settings.sharedAppData.open") {
+                            let target = sharedAppDataLocation
+                            try? WineBottleProvisioning.ensureSharedAppDataDirectory(at: target)
+                            NSWorkspace.shared.open(target)
+                        }
+                        Button("create.browse") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            panel.allowsMultipleSelection = false
+                            panel.canCreateDirectories = true
+                            panel.directoryURL = sharedAppDataLocation.deletingLastPathComponent()
+                            panel.begin { result in
+                                guard result == .OK, let newURL = panel.urls.first else { return }
+                                Task { @MainActor in
+                                    let oldURL = sharedAppDataLocation
+                                    guard newURL.standardizedFileURL != oldURL.standardizedFileURL else { return }
+                                    sharedAppDataLocation = newURL
+                                    GalvadosApp.killBottles()
+                                    BottleVM.shared.bottlesList.sharedAppDataURL = newURL
+                                    let bottleURLs = BottleVM.shared.bottles.filter(\.isAvailable).map(\.url)
+                                    Task.detached(priority: .userInitiated) {
+                                        WineBottleProvisioning.migrateAndRelinkAllBottles(
+                                            bottleURLs: bottleURLs,
+                                            from: oldURL,
+                                            to: newURL
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

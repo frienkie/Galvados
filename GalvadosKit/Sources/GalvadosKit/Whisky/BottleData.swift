@@ -17,6 +17,7 @@
 //
 
 import Foundation
+import os
 import os.log
 import SemanticVersion
 
@@ -31,6 +32,7 @@ public struct BottleData: Codable {
     private enum CodingKeys: String, CodingKey {
         case fileVersion
         case paths
+        case sharedAppDataURL
     }
 
     public static let containerDir = FileManager.default.homeDirectoryForCurrentUser
@@ -44,6 +46,31 @@ public struct BottleData: Codable {
 
     public static let defaultBottleDir = containerDir
         .appending(path: "Bottles")
+
+    public static let defaultSharedAppDataDir = containerDir
+        .appending(path: "AppData")
+
+    private static let cachedSharedAppDataLock = OSAllocatedUnfairLock<URL?>(initialState: nil)
+
+    public static var sharedAppDataDir: URL {
+        if let cached = cachedSharedAppDataLock.withLock({ $0 }) {
+            return cached
+        }
+        let resolved: URL
+        if let data = try? Data(contentsOf: bottleEntriesDir),
+           let decoded = try? PropertyListDecoder().decode(BottleData.self, from: data),
+           let customURL = decoded.sharedAppDataURL {
+            resolved = customURL
+        } else {
+            resolved = defaultSharedAppDataDir
+        }
+        cachedSharedAppDataLock.withLock { $0 = resolved }
+        return resolved
+    }
+
+    public static func setCachedSharedAppDataDir(_ url: URL?) {
+        cachedSharedAppDataLock.withLock { $0 = url ?? defaultSharedAppDataDir }
+    }
 
     static let currentVersion = SemanticVersion(1, 0, 0)
 
@@ -65,6 +92,20 @@ public struct BottleData: Codable {
         }
     }
 
+    /// Custom macOS host directory shared across all bottles for `C:/users/<user>/AppData`.
+    public var sharedAppDataURL: URL? {
+        didSet {
+            if entriesFile == Self.bottleEntriesDir {
+                Self.setCachedSharedAppDataDir(effectiveSharedAppDataDir)
+            }
+            encode()
+        }
+    }
+
+    public var effectiveSharedAppDataDir: URL {
+        sharedAppDataURL ?? Self.defaultSharedAppDataDir
+    }
+
     public init() {
         self.init(entriesFile: Self.bottleEntriesDir)
     }
@@ -78,16 +119,21 @@ public struct BottleData: Codable {
         if !decode() {
             encode()
         }
+        if entriesFile == Self.bottleEntriesDir {
+            Self.setCachedSharedAppDataDir(effectiveSharedAppDataDir)
+        }
     }
 
     private init(
         fileVersion: SemanticVersion,
         paths: [URL],
+        sharedAppDataURL: URL?,
         corruptRegistryBackupURL: URL?,
         entriesFile: URL
     ) {
         self.fileVersion = fileVersion
         self.paths = paths
+        self.sharedAppDataURL = sharedAppDataURL
         self.corruptRegistryBackupURL = corruptRegistryBackupURL
         self.entriesFile = entriesFile
     }
@@ -140,10 +186,15 @@ public struct BottleData: Codable {
     /// Rebuilds self at the current version, carrying `entriesFile` over
     /// explicitly: it's excluded from Codable, so a decoded value always holds
     /// the production default and must never supply it.
-    private func replacement(paths: [URL], corruptRegistryBackupURL: URL? = nil) -> BottleData {
+    private func replacement(
+        paths: [URL],
+        sharedAppDataURL: URL? = nil,
+        corruptRegistryBackupURL: URL? = nil
+    ) -> BottleData {
         BottleData(
             fileVersion: Self.currentVersion,
             paths: paths,
+            sharedAppDataURL: sharedAppDataURL ?? self.sharedAppDataURL,
             corruptRegistryBackupURL: corruptRegistryBackupURL,
             entriesFile: entriesFile
         )
@@ -168,10 +219,10 @@ public struct BottleData: Codable {
                 )
                 // Keep the registered paths; init() re-encodes them in the
                 // current format instead of discarding them.
-                self = replacement(paths: decoded.paths)
+                self = replacement(paths: decoded.paths, sharedAppDataURL: decoded.sharedAppDataURL)
                 return false
             }
-            self = replacement(paths: decoded.paths)
+            self = replacement(paths: decoded.paths, sharedAppDataURL: decoded.sharedAppDataURL)
             return true
         } catch {
             Logger.wineKit.error("Failed to decode BottleData: \(error)")
@@ -180,13 +231,14 @@ public struct BottleData: Codable {
         // shape before treating it as corrupt.
         if let minimal = try? decoder.decode(BottleDataMinimal.self, from: data) {
             Logger.wineKit.warning("Recovered \(minimal.paths.count) bottle path(s) from minimal registry")
-            self = replacement(paths: minimal.paths)
+            self = replacement(paths: minimal.paths, sharedAppDataURL: nil)
             return false
         }
         // Truly unreadable: move the file aside so the fresh registry written
         // by init() doesn't destroy the user's bottle list.
         self = replacement(
             paths: [],
+            sharedAppDataURL: nil,
             corruptRegistryBackupURL: Self.backUpCorruptRegistry(at: entriesFile)
         )
         return false

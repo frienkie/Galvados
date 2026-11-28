@@ -308,10 +308,17 @@ struct ContentView: View {
             showSetup = true
         } else {
             if let activeBottle = currentBottle, activeBottle.isAvailable {
+                WineBottleProvisioning.reconcileUserProfile(bottleURL: activeBottle.url)
                 Wine.prewarmBottle(activeBottle)
             }
             GalvadosApp.updateGPTKPayloadIfNeeded(bottleURLs: bottleVM.bottles.map(\.url))
             let bottlesToScan = bottleVM.bottles.filter(\.isAvailable)
+            let allBottleURLs = bottlesToScan.map(\.url)
+            Task.detached(priority: .utility) {
+                for bottleURL in allBottleURLs {
+                    WineBottleProvisioning.reconcileUserProfile(bottleURL: bottleURL)
+                }
+            }
             Task { @MainActor in
                 for bottle in bottlesToScan {
                     await bottle.refreshProgramsInBackground(includeStartMenu: true)
