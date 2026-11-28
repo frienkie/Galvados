@@ -5,7 +5,7 @@
 
 <h1>Galvados</h1>
 
-![Status](https://img.shields.io/badge/status-active-brightgreen) ![Platform](https://img.shields.io/badge/platform-macOS-orange) ![Release](https://img.shields.io/github/v/release/YOUR_USERNAME/Galvados) ![Downloads](https://img.shields.io/github/downloads/YOUR_USERNAME/Galvados/total) ![License](https://img.shields.io/github/license/YOUR_USERNAME/Galvados)
+![Status](https://img.shields.io/badge/status-active-brightgreen) ![Platform](https://img.shields.io/badge/platform-macOS-orange) ![Release](https://img.shields.io/github/v/release/frienkie/Galvados) ![Downloads](https://img.shields.io/github/downloads/frienkie/Galvados/total) ![License](https://img.shields.io/github/license/frienkie/Galvados)
 
 <h5>一个专为 macOS 打造的原生 Galgame / 视觉小说游戏库与 Wine 运行管理工具</h5>
 
@@ -65,7 +65,7 @@
 
 ### 安装步骤
 
-1. 前往 [Releases](https://github.com/YOUR_USERNAME/Galvados/releases) 下载最新版本的 `Galvados.dmg`（或 `.zip`）。
+1. 前往 [Releases](https://github.com/frienkie/Galvados/releases) 下载最新版本的 `Galvados.dmg`（或 `.zip`）。
 2. 将 `Galvados.app` 拖入「应用程序（Applications）」文件夹。
 3. 若因未进行开发者公证触发 macOS 安全拦截，可在终端运行以下命令解除隔离属性后再次打开：
    ```bash
@@ -82,7 +82,7 @@
 
 1. 克隆仓库：
    ```bash
-   git clone [https://github.com/YOUR_USERNAME/Galvados.git](https://github.com/YOUR_USERNAME/Galvados.git)
+   git clone [https://github.com/frienkie/Galvados.git](https://github.com/frienkie/Galvados.git)
    cd Galvados
    ```
 2. 使用 Xcode 打开工程文件：
@@ -99,7 +99,7 @@
 
 - **[DXMT](https://github.com/3Shain/dxmt)** / **[DXVK](https://github.com/doitsujin/dxvk)** - 提供开源 Direct3D 图形转换层支持
 
-- **[VNDB](https://vndb.org/)** / **[Bangumi](https://bangumi.tv/)** - 视觉小说社区与元数据生态（如未接入可删除此项）
+- **[VNDB](https://vndb.org/)** / **[Bangumi](https://bangumi.tv/)** - 视觉小说社区与元数据生态
 
 特别感谢开源社区在 macOS 游戏兼容层与 CJK 字体渲染排查上做出的贡献！
 
@@ -109,6 +109,7 @@
 
 - 第三方开源组件（如 Wine、DXMT、DXVK 等）均遵循其各自的开源许可证（分别为 LGPL-2.1、MIT、zlib/libpng 等），其版权归原作者所有。
 - 本项目**不包含也不分发**任何 Apple Game Porting Toolkit（GPTK / D3DMetal）专有文件；相关功能需由用户从 Apple 官方渠道自行获取并在本地导入使用。
+- 本项目**不包含也不分发**任何游戏文件；相关功能需由用户从正版渠道自行购买和下载。
 
 ## Star 历史
 
