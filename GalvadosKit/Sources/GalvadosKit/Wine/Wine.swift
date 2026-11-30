@@ -152,7 +152,7 @@ public class Wine {
     /// Run a process on a executable file given by the `executableURL`
     private static func runProcess(
         name: String? = nil, args: [String], environment: [String: String], executableURL: URL, directory: URL? = nil,
-        fileHandle: FileHandle?, interactive: Bool = false
+        fileHandle: FileHandle?, interactive: Bool = false, wrapperLease: SharedSaveFileLock? = nil
     ) throws -> AsyncStream<ProcessOutput> {
         let process = Process()
         process.executableURL = executableURL
@@ -162,18 +162,18 @@ public class Wine {
         process.qualityOfService = interactive ? .userInteractive : .userInitiated
 
         return try process.runStream(
-            name: name ?? args.joined(separator: " "), fileHandle: fileHandle
+            name: name ?? args.joined(separator: " "), fileHandle: fileHandle, wrapperLease: wrapperLease
         )
     }
 
     /// Run a `wine` process with the given arguments and environment variables returning a stream of output
     private static func runWineProcess(
         name: String? = nil, args: [String], environment: [String: String] = [:],
-        directory: URL? = nil, fileHandle: FileHandle?, interactive: Bool = false
+        directory: URL? = nil, fileHandle: FileHandle?, interactive: Bool = false, wrapperLease: SharedSaveFileLock? = nil
     ) throws -> AsyncStream<ProcessOutput> {
         return try runProcess(
             name: name, args: args, environment: environment, executableURL: wineBinary,
-            directory: directory, fileHandle: fileHandle, interactive: interactive
+            directory: directory, fileHandle: fileHandle, interactive: interactive, wrapperLease: wrapperLease
         )
     }
 
@@ -194,19 +194,20 @@ public class Wine {
         directory: URL? = nil, executableURL: URL? = nil, interactive: Bool = false,
         enhancedCompatibilityMode: Bool = false
     ) throws -> AsyncStream<ProcessOutput> {
+        let wrapperLease = try executableURL.map { try wrapperLaunchLease(for: $0) }
         let launchEnvironment = prepareProgramEnvironment(
             for: bottle, executableURL: executableURL, environment: environment,
             enhancedCompatibilityMode: enhancedCompatibilityMode
         )
         return try runPreparedWineProcess(
             name: name, args: args, bottle: bottle, environment: launchEnvironment,
-            directory: directory, interactive: interactive
+            directory: directory, interactive: interactive, wrapperLease: wrapperLease
         )
     }
 
     private static func runPreparedWineProcess(
         name: String?, args: [String], bottle: Bottle, environment: [String: String],
-        directory: URL?, interactive: Bool, launchTimings: String? = nil
+        directory: URL?, interactive: Bool, launchTimings: String? = nil, wrapperLease: SharedSaveFileLock? = nil
     ) throws -> AsyncStream<ProcessOutput> {
         let fileHandle = try makeFileHandle()
         fileHandle.writeApplicaitonInfo()
@@ -214,7 +215,7 @@ public class Wine {
         if let launchTimings { fileHandle.write(line: "Launch preparation (ms): \(launchTimings)\n\n") }
         return try runWineProcess(
             name: name, args: args, environment: environment,
-            directory: directory, fileHandle: fileHandle, interactive: interactive
+            directory: directory, fileHandle: fileHandle, interactive: interactive, wrapperLease: wrapperLease
         )
     }
 
@@ -262,6 +263,7 @@ public class Wine {
             await applyDisplayModeset(for: url, bottle: bottle, enabled: compatibility.emulateModeset == true)
         }
         timings.mark("displayCompatibility")
+        let wrapperLease = try wrapperLaunchLease(for: url)
         let launchEnvironment = prepareProgramEnvironment(
             for: bottle, executableURL: url, environment: environment,
             enhancedCompatibilityMode: useEnhancedCompatibility
@@ -284,7 +286,7 @@ public class Wine {
             for await output in try Self.runPreparedWineProcess(
                 name: url.lastPathComponent, args: launchArgs, bottle: bottle, environment: launchEnvironment,
                 directory: url.deletingLastPathComponent(), interactive: true,
-                launchTimings: "\(launchTimings), attempt=\(attempt)"
+                launchTimings: "\(launchTimings), attempt=\(attempt)", wrapperLease: wrapperLease
             ) {
                 switch output {
                 case let .error(line), let .message(line):
@@ -605,6 +607,7 @@ public class Wine {
         _ args: [String], bottle: Bottle?, environment: [String: String] = [:], executableURL: URL? = nil,
         enhancedCompatibilityMode: Bool = false
     ) async throws -> (output: String, status: Int32) {
+        let wrapperLease = try executableURL.map { try wrapperLaunchLease(for: $0) }
         var result: [String] = []
         var status: Int32 = -1
         let fileHandle = try makeFileHandle()
@@ -621,7 +624,7 @@ public class Wine {
 
         for await output in try runWineProcess(
             args: args, environment: environment, directory: executableURL?.deletingLastPathComponent(),
-            fileHandle: fileHandle
+            fileHandle: fileHandle, wrapperLease: wrapperLease
         ) {
             switch output {
             case .started:
@@ -1107,24 +1110,25 @@ public class Wine {
         _ = try await runWine(["reg", "import", regURL.path(percentEncoded: false)], bottle: bottle)
     }
 
-    /// Prepare the per-launch WinMM override after the graphics backend has set its DLL overrides.
+    private static func wrapperLaunchLease(for executable: URL) throws -> SharedSaveFileLock {
+        try WineLegacyWrapperInstaller.directoryLock(for: executable.deletingLastPathComponent(), mode: .shared)
+    }
+
+    /// Apply detected graphics wrappers and prepare the per-launch WinMM override.
     private static func prepareProgramEnvironment(
         for bottle: Bottle, executableURL: URL?, environment: [String: String],
         enhancedCompatibilityMode: Bool = false
     ) -> [String: String] {
-        var result = constructWineEnvironment(for: bottle, executableURL: executableURL, environment: environment)
-        guard let executableURL else { return result }
-        guard result["WINEPREFIX"] == bottle.url.path else { return result }
-        guard enhancedCompatibilityMode else { return result }
-
-        if let detectedOverrides = try? WineLegacyGraphicsCompatibility.nativeDLLOverrides(for: executableURL) {
-            let existingOverrides = result["WINEDLLOVERRIDES"]
-            for name in detectedOverrides where !WineWinMMBridge.hasExplicitOverride(name, in: existingOverrides) {
-                result["WINEDLLOVERRIDES"] = WineWinMMBridge.mergeDLLOverrides(
-                    result["WINEDLLOVERRIDES"], appending: "\(name)=n,b"
-                )
-            }
+        let useLocalWrappers = enhancedCompatibilityMode && (environment["WINEPREFIX"] ?? bottle.url.path) == bottle.url.path
+        let wrappers = if useLocalWrappers, let executableURL {
+            (try? WineLegacyGraphicsCompatibility.nativeDLLOverrides(for: executableURL)) ?? []
+        } else {
+            [String]()
         }
+        var result = constructWineEnvironment(
+            for: bottle, executableURL: executableURL, environment: environment, localWrappers: wrappers
+        )
+        guard useLocalWrappers, let executableURL else { return result }
 
         let overrides = result["WINEDLLOVERRIDES"]
         let autoEnable = !WineWinMMBridge.overridesExplicitlyConfigureWinMM(overrides)
@@ -1148,7 +1152,7 @@ public class Wine {
 
     /// Construct an environment merging the bottle values with the given values
     private static func constructWineEnvironment(
-        for bottle: Bottle, executableURL: URL? = nil, environment: [String: String] = [:]
+        for bottle: Bottle, executableURL: URL? = nil, environment: [String: String] = [:], localWrappers: [String] = []
     ) -> [String: String] {
         WineBottleProvisioning.reconcileUserProfile(bottleURL: bottle.url)
         let resolvedLocale = WineBottleProvisioning.resolveLocale(bottle: bottle, executableURL: executableURL)
@@ -1199,6 +1203,9 @@ public class Wine {
             result["WINED3DMETAL"] = "0"
         }
 
+        result["WINEDLLOVERRIDES"] = WineWinMMBridge.applyingLocalWrappers(
+            localWrappers, to: result["WINEDLLOVERRIDES"], explicit: environment["WINEDLLOVERRIDES"]
+        )
         guard !environment.isEmpty else { return result }
         let managedOverrides = result["WINEDLLOVERRIDES"]
         result.merge(environment, uniquingKeysWith: { $1 })

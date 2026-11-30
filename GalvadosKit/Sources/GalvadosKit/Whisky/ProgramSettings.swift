@@ -108,6 +108,30 @@ struct ProgramCompatibilitySettings: Codable {
     var isEnabled = false
     // Optional to preserve compatibility with existing opt-in property lists.
     var emulateModeset: Bool?
+    // Optional so disabling installation remains compatible with old property lists.
+    var installGraphicsWrappers: Bool?
+    // Tracks only files created by Galvados; legacy/manual files are never included.
+    var installedGraphicsWrapperFiles: [String: String]?
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, emulateModeset, installGraphicsWrappers, installedGraphicsWrapperFiles
+    }
+
+    init(isEnabled: Bool = false, emulateModeset: Bool? = nil, installGraphicsWrappers: Bool? = false,
+         installedGraphicsWrapperFiles: [String: String]? = nil) {
+        self.isEnabled = isEnabled
+        self.emulateModeset = emulateModeset
+        self.installGraphicsWrappers = installGraphicsWrappers
+        self.installedGraphicsWrapperFiles = installedGraphicsWrapperFiles
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        emulateModeset = try container.decodeIfPresent(Bool.self, forKey: .emulateModeset)
+        installGraphicsWrappers = try container.decodeIfPresent(Bool.self, forKey: .installGraphicsWrappers) ?? false
+        installedGraphicsWrapperFiles = try container.decodeIfPresent([String: String].self, forKey: .installedGraphicsWrapperFiles)
+    }
 
     static func load(for executableURL: URL, in bottleURL: URL) -> Self {
         let url = fileURL(for: executableURL, in: bottleURL)

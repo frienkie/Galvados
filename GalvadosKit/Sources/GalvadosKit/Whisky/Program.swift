@@ -50,6 +50,20 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         }
     }
 
+    @Published public var installGraphicsWrappers: Bool {
+        didSet {
+            guard installGraphicsWrappers != oldValue else { return }
+            updateCompatibilitySettings { $0.installGraphicsWrappers = installGraphicsWrappers }
+        }
+    }
+
+    @Published public var installedGraphicsWrapperFiles: [String: String] {
+        didSet {
+            guard installedGraphicsWrapperFiles != oldValue else { return }
+            updateCompatibilitySettings { $0.installedGraphicsWrapperFiles = installedGraphicsWrapperFiles }
+        }
+    }
+
     private func updateCompatibilitySettings(_ update: (inout ProgramCompatibilitySettings) -> Void) {
         var options = ProgramCompatibilitySettings.load(for: url, in: bottle.url)
         update(&options)
@@ -100,6 +114,8 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         let compatibility = ProgramCompatibilitySettings.load(for: url, in: bottle.url)
         self.enhancedCompatibilityMode = compatibility.isEnabled
         self.emulateModeset = compatibility.emulateModeset ?? false
+        self.installGraphicsWrappers = compatibility.installGraphicsWrappers ?? false
+        self.installedGraphicsWrapperFiles = compatibility.installedGraphicsWrapperFiles ?? [:]
 
         // Warning: This will break if two programs share the same name such as "Launch.exe"
         // Best to add some sort of UUID in the path or file

@@ -556,6 +556,9 @@
         }
       }
     },
+    "button.cancel" : {
+
+    },
     "button.cDrive" : {
       "localizations" : {
         "ar" : {
@@ -15179,19 +15182,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "At launch, detect installed legacy graphics wrappers and WinMM proxies, such as cnc-ddraw and its WinMM proxy."
+            "value" : "Detect existing wrappers and WinMM proxies at launch. Wrapper installation is optional and controlled separately below."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "启动时检测已安装的旧版图形包装器和 WinMM 代理，例如 cnc-ddraw 及其 WinMM 代理。"
+            "value" : "启动时检测已有的图形包装器和 WinMM 代理。是否安装图形包装器由下方的独立选项控制。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "啟動時偵測已安裝的舊版圖形包裝器和 WinMM 代理，例如 cnc-ddraw 及其 WinMM 代理。"
+            "value" : "啟動時偵測現有的圖形包裝器和 WinMM 代理。是否安裝圖形包裝器由下方的獨立選項控制。"
           }
         }
       }
@@ -15872,6 +15875,712 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有程式"
+          }
+        }
+      }
+    },
+    "program.wrapper.alreadyInstalled" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A graphics wrapper is already present. No files were changed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已有图形包装器，未修改文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已有圖形包裝器，未修改檔案。"
+          }
+        }
+      }
+    },
+    "program.wrapper.authorize.cnc" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados detected DirectDraw imports and recommends cnc-ddraw. Quit the game, then select the folder containing its executable to allow installation. Other games and bottles using this folder may also see these files."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 检测到 DirectDraw 导入，推荐使用 cnc-ddraw。请退出游戏，再选择可执行文件所在的文件夹以允许安装。使用同一文件夹的其他游戏和容器也可能看到这些文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 偵測到 DirectDraw 匯入，建議使用 cnc-ddraw。請結束遊戲，再選擇執行檔所在的資料夾以允許安裝。使用同一資料夾的其他遊戲和容器也可能看到這些檔案。"
+          }
+        }
+      }
+    },
+    "program.wrapper.authorize.dxwrapper" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados detected Direct3D 8 or 9 imports and recommends DxWrapper. This release supplies 32-bit wrappers only. Quit the game, then select the folder containing its executable to allow installation. Other games and bottles using this folder may also see these files."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 检测到 Direct3D 8 或 9 导入，推荐使用 DxWrapper。此版本仅提供 32 位包装器。请退出游戏，再选择可执行文件所在的文件夹以允许安装。使用同一文件夹的其他游戏和容器也可能看到这些文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 偵測到 Direct3D 8 或 9 匯入，建議使用 DxWrapper。此版本僅提供 32 位元包裝器。請結束遊戲，再選擇執行檔所在的資料夾以允許安裝。使用同一資料夾的其他遊戲和容器也可能看到這些檔案。"
+          }
+        }
+      }
+    },
+    "program.wrapper.authorize.gdi" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados found GDI drawing calls in this legacy game and recommends cnc-ddraw. Quit the game, then select its executable folder to allow installation. This adds DirectDraw files beside the game; it does not guarantee fullscreen scaling. Other programs using this folder may also see these files."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 在此旧式游戏中检测到 GDI 绘图调用，建议使用 cnc-ddraw。请退出游戏，然后选择其可执行文件所在文件夹以允许安装。此操作会在游戏目录添加 DirectDraw 文件，但不保证全屏缩放。使用此文件夹的其他程序也可能看到这些文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 在此舊式遊戲中偵測到 GDI 繪圖呼叫，建議使用 cnc-ddraw。請結束遊戲，然後選擇其執行檔所在資料夾以允許安裝。此操作會在遊戲目錄新增 DirectDraw 檔案，但不保證全螢幕縮放。使用此資料夾的其他程式也可能看到這些檔案。"
+          }
+        }
+      }
+    },
+    "program.wrapper.authorize.install" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authorize and Install"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权并安装"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授權並安裝"
+          }
+        }
+      }
+    },
+    "program.wrapper.authorize.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authorize the Game Folder"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权游戏文件夹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授權遊戲資料夾"
+          }
+        }
+      }
+    },
+    "program.wrapper.check" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check and Install Graphics Wrapper"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检测并安装图形包装器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "偵測並安裝圖形包裝器"
+          }
+        }
+      }
+    },
+    "program.wrapper.checking" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking or installing a graphics wrapper…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在检查或安装图形包装器…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在檢查或安裝圖形包裝器…"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.changed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The executable or its wrapper files changed during installation. Check again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装期间可执行文件或包装器文件发生了变化，请重新检查。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝期間執行檔或包裝器檔案發生了變化，請重新檢查。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.conflict" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The game folder already contains graphics wrapper files. Galvados did not overwrite them."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "游戏文件夹已有图形包装器文件，Galvados 未覆盖它们。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "遊戲資料夾已有圖形包裝器檔案，Galvados 未覆蓋它們。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.download" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados could not verify or read the downloaded graphics wrapper. No files were installed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 无法校验或读取下载的图形包装器。未安装文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 無法驗證或讀取下載的圖形包裝器。未安裝檔案。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.folder" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select the exact folder containing the game executable."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择游戏可执行文件所在的文件夹。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇遊戲執行檔所在的資料夾。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.generic" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados could not install the graphics wrapper. Check your network connection and the game folder, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 无法安装图形包装器。请检查网络连接和游戏文件夹，再重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 無法安裝圖形包裝器。請檢查網路連線和遊戲資料夾，再重試。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.inUse" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit games running from this folder before installing the wrapper, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先退出从此文件夹运行的游戏，再重试安装。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先結束從此資料夾執行的遊戲，再重試安裝。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.override" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An existing WINEDLLOVERRIDES setting prevents native-first loading for this wrapper. Review the program’s environment variables."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现有 WINEDLLOVERRIDES 设置不允许优先加载此包装器的原生 DLL，请检查程序的环境变量。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現有 WINEDLLOVERRIDES 設定不允許優先載入此包裝器的原生 DLL，請檢查程式的環境變數。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.permission" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados could not access the game folder. Check its permissions in Finder or in System Settings → Privacy & Security → Files and Folders."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 无法访问游戏文件夹。请在 Finder 或「系统设置 → 隐私与安全性 → 文件与文件夹」中检查权限。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 無法存取遊戲資料夾。請在 Finder 或「系統設定 → 隱私權與安全性 → 檔案與資料夾」中檢查權限。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.prefix" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove the custom WINEPREFIX before installing a graphics wrapper with this bottle."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先移除此容器下该程序的自定义 WINEPREFIX，再安装图形包装器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先移除此容器下該程式的自訂 WINEPREFIX，再安裝圖形包裝器。"
+          }
+        }
+      }
+    },
+    "program.wrapper.error.remove" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Galvados-managed wrapper file was changed or could not be removed. If it still exists, its receipt was kept; no unrelated files were deleted. Check the game folder and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 管理的包装器文件已被更改或无法删除。若文件已存在，安装记录会保留，未删除其他文件。请检查游戏文件夹后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 管理的包裝器檔案已被變更或無法刪除。若檔案仍存在，安裝記錄會保留，且未刪除其他檔案。請檢查遊戲資料夾後重試。"
+          }
+        }
+      }
+    },
+    "program.wrapper.installed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The graphics wrapper was installed. Its DLLs will be considered at the next launch with Enhanced Compatibility Mode on."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图形包装器已安装。开启增强兼容模式时，下次启动会检测其 DLL。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圖形包裝器已安裝。開啟增強相容模式時，下次啟動會偵測其 DLL。"
+          }
+        }
+      }
+    },
+    "program.wrapper.installToggle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detect and Install a Graphics Wrapper"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包装器检测与安装"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包裝器偵測與安裝"
+          }
+        }
+      }
+    },
+    "program.wrapper.installToggle.help" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When enabled, Galvados checks for a matching wrapper and may offer installation after you authorize the game folder."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启后，Galvados 会检测匹配的包装器，并在你授权游戏文件夹后提供安装。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟後，Galvados 會偵測相符的包裝器，並在你授權遊戲資料夾後提供安裝。"
+          }
+        }
+      }
+    },
+    "program.wrapper.noMatch" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The executable does not clearly match a supported DirectDraw or Direct3D 8/9 wrapper. No files were installed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能从可执行文件确认适用的 DirectDraw 或 Direct3D 8/9 包装器。未安装文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能從執行檔確認適用的 DirectDraw 或 Direct3D 8/9 包裝器。未安裝檔案。"
+          }
+        }
+      }
+    },
+    "program.wrapper.removalUnavailable" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados has no installation record for these wrapper files, so it cannot safely remove them. Manually installed wrappers were left untouched."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 没有这些包装器文件的安装记录，因此无法安全移除。手动安装的包装器未受影响。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados 沒有這些包裝器檔案的安裝記錄，因此無法安全移除。手動安裝的包裝器未受影響。"
+          }
+        }
+      }
+    },
+    "program.wrapper.remove" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Galvados-Installed Wrappers"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 Galvados 安装的包装器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 Galvados 安裝的包裝器"
+          }
+        }
+      }
+    },
+    "program.wrapper.remove.action" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authorize Removal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权移除"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授權移除"
+          }
+        }
+      }
+    },
+    "program.wrapper.remove.confirm.action" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Managed Files"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除受管理的文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除受管理的檔案"
+          }
+        }
+      }
+    },
+    "program.wrapper.remove.confirm.message" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only unchanged wrapper files installed by Galvados will be removed. Manually installed or modified files will be kept."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅删除由 Galvados 安装且未被更改的包装器文件。手动安装或已修改的文件会保留。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅刪除由 Galvados 安裝且未被變更的包裝器檔案。手動安裝或已修改的檔案會保留。"
+          }
+        }
+      }
+    },
+    "program.wrapper.remove.confirm.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Galvados-Installed Wrappers?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 Galvados 安装的包装器？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 Galvados 安裝的包裝器？"
+          }
+        }
+      }
+    },
+    "program.wrapper.remove.message" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select the game folder to remove only wrapper files that Galvados installed and can verify as unchanged. Manually installed files will not be removed. If you cancel, the files will remain in place."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择游戏文件夹。仅移除 Galvados 安装且确认未被更改的包装器文件；手动安装的文件不会删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇遊戲資料夾。僅移除 Galvados 安裝且確認未被變更的包裝器檔案；手動安裝的檔案不會刪除。"
+          }
+        }
+      }
+    },
+    "program.wrapper.remove.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authorize Wrapper Removal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权移除包装器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授權移除包裝器"
+          }
+        }
+      }
+    },
+    "program.wrapper.removed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Galvados-managed wrapper files were removed. Files you installed yourself were left untouched."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除由 Galvados 安装的包装器文件；你手动安装的文件未受影响。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除由 Galvados 安裝的包裝器檔案；你手動安裝的檔案未受影響。"
+          }
+        }
+      }
+    },
+    "program.wrapper.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Graphics Wrapper"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图形包装器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圖形包裝器"
           }
         }
       }

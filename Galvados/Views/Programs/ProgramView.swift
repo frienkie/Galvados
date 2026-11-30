@@ -16,6 +16,7 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import Darwin
 import SwiftUI
 import GalvadosKit
 import UniformTypeIdentifiers
@@ -24,8 +25,147 @@ struct ProgramView: View {
     @ObservedObject var program: Program
     @State var programLoading: Bool = false
     @State var cachedIconImage: Image?
+    @State private var checkingWrapper = false
+    @State private var wrapperError: LocalizedStringKey?
+    @State private var confirmWrapperRemoval = false
     @AppStorage("configSectionExapnded") private var configSectionExpanded: Bool = true
     @AppStorage("envArgsSectionExpanded") private var envArgsSectionExpanded: Bool = true
+
+    private var supportsWrapperInstallation: Bool { program.url.pathExtension.lowercased() == "exe" }
+
+    private func checkForWrapper(reportResult: Bool) {
+        guard !checkingWrapper, !program.isLaunching else { return }
+        let executable = program.url
+        let shouldInstall = program.enhancedCompatibilityMode && program.installGraphicsWrappers
+        let environment = program.generateEnvironment()
+        checkingWrapper = true
+        Task { @MainActor in
+            defer { checkingWrapper = false }
+            do {
+                guard environment["WINEPREFIX", default: program.bottle.url.path] == program.bottle.url.path else {
+                    wrapperError = "program.wrapper.error.prefix"
+                    return
+                }
+                let overrides = environment["WINEDLLOVERRIDES"]
+                switch try await WineLegacyWrapperInstaller.scan(executable: executable, overrides: overrides) {
+                case .installed:
+                    if reportResult { wrapperError = "program.wrapper.alreadyInstalled" }
+                case .noMatch:
+                    if reportResult { wrapperError = "program.wrapper.noMatch" }
+                case .install(let plan):
+                    guard shouldInstall else { return }
+                    let folder = executable.deletingLastPathComponent()
+                    guard let selection = await authorizeWrapperFolder(folder, plan: plan) else { return }
+                    let accessing = selection.startAccessingSecurityScopedResource()
+                    defer { if accessing { selection.stopAccessingSecurityScopedResource() } }
+                    let receipts = try await WineLegacyWrapperInstaller.install(
+                        plan, executable: executable, authorizedDirectory: selection, overrides: overrides
+                    )
+                    program.installedGraphicsWrapperFiles.merge(receipts, uniquingKeysWith: { _, new in new })
+                    wrapperError = "program.wrapper.installed"
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                wrapperError = wrapperMessage(for: error)
+            }
+        }
+    }
+
+    private func removeManagedWrappers() {
+        guard !checkingWrapper, !program.isLaunching, !program.installedGraphicsWrapperFiles.isEmpty else { return }
+        let executable = program.url
+        let receipts = program.installedGraphicsWrapperFiles
+        checkingWrapper = true
+        Task { @MainActor in
+            defer { checkingWrapper = false }
+            do {
+                let folder = executable.deletingLastPathComponent()
+                guard let selection = await authorizeWrapperRemovalFolder(folder) else { return }
+                let accessing = selection.startAccessingSecurityScopedResource()
+                defer { if accessing { selection.stopAccessingSecurityScopedResource() } }
+                try await WineLegacyWrapperInstaller.removeManagedFiles(
+                    receipts, executable: executable, authorizedDirectory: selection
+                )
+                program.installedGraphicsWrapperFiles = [:]
+                wrapperError = "program.wrapper.removed"
+            } catch is CancellationError {
+                return
+            } catch {
+                wrapperError = wrapperMessage(for: error)
+            }
+        }
+    }
+
+    private func authorizeWrapperRemovalFolder(_ folder: URL) async -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = String(localized: "program.wrapper.remove.title")
+        panel.message = String(localized: "program.wrapper.remove.message")
+        panel.prompt = String(localized: "program.wrapper.remove.action")
+        panel.directoryURL = folder
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        return await withCheckedContinuation { continuation in
+            let completion: (NSApplication.ModalResponse) -> Void = { response in
+                continuation.resume(returning: response == .OK ? panel.url : nil)
+            }
+            if let window = NSApp.keyWindow {
+                panel.beginSheetModal(for: window, completionHandler: completion)
+            } else {
+                panel.begin(completionHandler: completion)
+            }
+        }
+    }
+
+    private func authorizeWrapperFolder(
+        _ folder: URL, plan: WineLegacyWrapperInstaller.Plan
+    ) async -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = String(localized: "program.wrapper.authorize.title")
+        panel.message = switch plan.target {
+        case .directDraw: String(localized: "program.wrapper.authorize.cnc")
+        case .gdi: String(localized: "program.wrapper.authorize.gdi")
+        case .direct3D8, .direct3D8And9, .direct3D9: String(localized: "program.wrapper.authorize.dxwrapper")
+        }
+        panel.prompt = String(localized: "program.wrapper.authorize.install")
+        panel.directoryURL = folder
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        return await withCheckedContinuation { continuation in
+            let completion: (NSApplication.ModalResponse) -> Void = { response in
+                continuation.resume(returning: response == .OK ? panel.url : nil)
+            }
+            if let window = NSApp.keyWindow {
+                panel.beginSheetModal(for: window, completionHandler: completion)
+            } else {
+                panel.begin(completionHandler: completion)
+            }
+        }
+    }
+
+    private func wrapperMessage(for error: Error) -> LocalizedStringKey {
+        if let failure = error as? WineLegacyWrapperInstaller.Failure {
+            return switch failure {
+            case .folderMismatch: "program.wrapper.error.folder"
+            case .filesConflict: "program.wrapper.error.conflict"
+            case .executableChanged: "program.wrapper.error.changed"
+            case .incompatibleOverrides: "program.wrapper.error.override"
+            case .invalidDownload: "program.wrapper.error.download"
+            case .gameInUse: "program.wrapper.error.inUse"
+            case .managedFilesChanged, .removalIncomplete: "program.wrapper.error.remove"
+            }
+        }
+        let error = error as NSError
+        if (error.domain == NSCocoaErrorDomain && [NSFileReadNoPermissionError, NSFileWriteNoPermissionError].contains(error.code))
+            || (error.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM), Int(EROFS)].contains(error.code)) {
+            return "program.wrapper.error.permission"
+        }
+        return "program.wrapper.error.generic"
+    }
 
     var body: some View {
         Form {
@@ -48,15 +188,68 @@ struct ProgramView: View {
             }
             EnvironmentArgView(program: program, isExpanded: $envArgsSectionExpanded)
             Section {
-                Toggle("program.enhancedCompatibilityMode", isOn: $program.enhancedCompatibilityMode)
-                    .toggleStyle(.switch)
-                    .help("program.enhancedCompatibilityMode.help")
-                if program.url.pathExtension.lowercased() == "exe" {
+                Toggle("program.enhancedCompatibilityMode", isOn: Binding(
+                    get: { program.enhancedCompatibilityMode },
+                    set: { enabled in
+                        program.enhancedCompatibilityMode = enabled
+                        if !enabled {
+                            program.installGraphicsWrappers = false
+                            if !program.installedGraphicsWrapperFiles.isEmpty { confirmWrapperRemoval = true }
+                        }
+                        if enabled && program.installGraphicsWrappers && supportsWrapperInstallation {
+                            checkForWrapper(reportResult: false)
+                        }
+                    }
+                ))
+                .toggleStyle(.switch)
+                .help("program.enhancedCompatibilityMode.help")
+                .disabled(checkingWrapper || program.isLaunching)
+                if supportsWrapperInstallation {
+                    if program.enhancedCompatibilityMode {
+                        Toggle("program.wrapper.installToggle", isOn: Binding(
+                            get: { program.installGraphicsWrappers },
+                            set: { enabled in
+                                program.installGraphicsWrappers = enabled
+                                if enabled {
+                                    checkForWrapper(reportResult: true)
+                                } else if !program.installedGraphicsWrapperFiles.isEmpty {
+                                    confirmWrapperRemoval = true
+                                } else {
+                                    wrapperError = "program.wrapper.removalUnavailable"
+                                }
+                            }
+                        ))
+                        .toggleStyle(.switch)
+                        .help("program.wrapper.installToggle.help")
+                        .disabled(checkingWrapper || program.isLaunching)
+                        if checkingWrapper {
+                            ProgressView("program.wrapper.checking")
+                                .controlSize(.small)
+                        }
+                    }
                     Toggle("program.emulateModeset", isOn: $program.emulateModeset)
                         .toggleStyle(.switch)
                         .help("program.emulateModeset.help")
                 }
             }
+        }
+        .alert("program.wrapper.title", isPresented: Binding(
+            get: { wrapperError != nil },
+            set: { if !$0 { wrapperError = nil } }
+        )) {
+            Button("button.ok", role: .cancel) { wrapperError = nil }
+        } message: {
+            if let wrapperError { Text(wrapperError) }
+        }
+        .confirmationDialog(
+            "program.wrapper.remove.confirm.title",
+            isPresented: $confirmWrapperRemoval,
+            titleVisibility: .visible
+        ) {
+            Button("program.wrapper.remove.confirm.action", role: .destructive) { removeManagedWrappers() }
+            Button("button.cancel", role: .cancel) {}
+        } message: {
+            Text("program.wrapper.remove.confirm.message")
         }
         .bottomBar {
             HStack {
@@ -89,7 +282,7 @@ struct ProgramView: View {
                     programLoading = true
                     program.run()
                 }
-                .disabled(programLoading)
+                .disabled(programLoading || checkingWrapper)
                 if programLoading {
                     Spacer()
                         .frame(width: 10)

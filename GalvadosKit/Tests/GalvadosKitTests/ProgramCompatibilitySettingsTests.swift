@@ -46,9 +46,12 @@ struct ProgramCompatibilitySettingsTests {
 
         settings.isEnabled = false
         settings.emulateModeset = true
+        settings.installGraphicsWrappers = true
         try settings.save(for: game, in: root)
         let reloaded = ProgramCompatibilitySettings.load(for: game, in: root)
         #expect(!reloaded.isEnabled)
         #expect(reloaded.emulateModeset == true)
+        #expect(reloaded.installGraphicsWrappers == true)
+        #expect(reloaded.installedGraphicsWrapperFiles == nil)
     }
 }

@@ -35,11 +35,14 @@
 - ⚙️ **4 种 Direct3D 图形后端切换** - 支持在 `D3DMetal`、`DXMT`、`DXVK` 与 `WineD3D` 之间按需切换，兼顾现代 3D 引擎性能与老旧 2D 引擎兼容性
 - 🔍 **智能程序识别** - 自动扫描并智能识别游戏目录中的主执行程序，减少手动排查启动项与配置路径的繁琐操作
 - 🔤 **CJK 字体度量自动校准** - 内置 `WineCJKFontNormalizer`，自动生成符合 Windows 排版标准（`tmInternalLeading == 0`）的独立度量字体，彻底解决 macOS 下运行 **AliceSoft**等视觉小说引擎时长期存在的[文字溢出与裁切问题](https://forum.gamer.com.tw/C.php?bsn=60446&snA=2084)
+- 💾 **跨容器共享存档** - 自动将各引擎常用的 Documents、Saved Games 与 AppData 等用户目录统一映射至主机，免去切换或重建容器时手动迁移与备份存档的繁琐操作 
 - 🔄 **无感容器升级与刷新** - 通过 `WineBottleProvisioning`（v4）在启动游戏时自动刷新字体软链接与注册表映射，无需删除重建容器即可保留原有存档与配置
 - 📚 **原生 macOS 游戏库管理** - 基于 SwiftUI 构建，轻量流畅，支持集中收纳与快速启动本地视觉小说作品
 - 🌏 **中日文运行环境适配** - 便捷管理容器区域设置（Locale）与字体映射，减少老引擎乱码与字体回退问题
 - 🎨 **个性化封面与信息展示** - 支持管理游戏图标、封面与启动参数，打造整洁的桌面端视觉小说书架
 - 💾 **独立容器与存档安全** - 清晰管理各容器路径与游戏目录，方便快速定位与备份存档
+- 🛡️ **增强兼容模式** - 自动补齐 Wine 内置 winmm.dll 缺失的早期 Windows 内部导出符号，使用图形包装器劫持解决全屏无响应问题
+- 🖥️ **模拟解析度切换（试验性）** - 启用原生 EmulateModeset 虚拟化低分辨率切换并自动等比放大，解决游戏全屏缩在左上角及鼠标坐标偏移问题（存在已知问题，待上游Wine修复）
 
 ### 图形后端对照（运行模式）
 
@@ -49,6 +52,29 @@
 | **DXMT** | Direct3D → Metal | DX10 / DX11 | 开源 Metal 原生转换层，绕过 Vulkan 额外开销，轻量高效；适合 Unity 及现代 DX11 视觉小说引擎 |
 | **DXVK** | Direct3D → Vulkan | DX8 / DX9 / DX10 / DX11 | 生态成熟、兼容性均衡；适合绝大多数中后期 DX9～DX11 经典引擎作品 |
 | **WineD3D** | Direct3D → OpenGL | DirectDraw / DX1～DX11 | Wine 原生内置后端，对旧版接口支持最全；适合早期 2D 老引擎或在其余后端出现黑屏、花屏时作为兜底方案 |
+
+### 跨容器全局存档目录映射（Shared SaveData）
+
+传统 Wine 容器（Bottle）默认将游戏存档分散保存在各自独立的 `drive_c` 虚拟盘中，不同容器的存档是互相隔离的。Galvados v1.1.0 现已支持**统一存档目录映射**，将各引擎常用的 Galgame 存档目录集中映射到 macOS 主机统一路径，实现一次配置、全容器共享与安全备份。
+默认将以下存档目录集中映射到 macOS 主机的 `~/Library/Application Support/Galvados/SharedSaves/`，支持自定义修改。
+| Windows 容器目录 | 常见适用引擎 / 场景 |
+| :--- | :--- |
+| `Documents` | 绝大多数商业 Galgame 的默认存档目录 |
+| `Saved Games` | 部分 Artemis、KiriKiri、CatSystem2、现代跨平台 AVG|
+| `AppData / Roaming` | Ren'Py、Artemis、TyranoScript、NScripter 等主流引擎 |
+| `AppData / Local` | 基于 WebView 开发的视觉小说 |
+| `AppData / LocalLow` | 基于 Unity 引擎制作的视觉小说 |
+| `ProgramData`（可选开关）| 部分将全局解锁或激活信息写入公共目录的古老作品 |
+
+### 🛡️ 增强兼容模式
+
+部分依赖 `winmm.dll` 劫持注入的汉化包与 MOD 补丁（如使用 AheadLib 生成的代理库），在初始化（`DllMain`）时会通过 `GetSystemDirectory` 加载容器系统目录下的原版 `winmm.dll`，并对其导出表执行逐项 `GetProcAddress` 非空自检。
+
+然而，当前 Wine 运行库内置的 32/64 位 `winmm.dll` 仅导出了 186 个常规多媒体接口，缺失了 `NotifyCallbackData` 以及 `WOW32DriverCallback`、`mci32Message` 等早期 Windows 内部 / WOW32 遗留符号，导致补丁触发自检失败并直接弹窗终止进程。
+
+开启**增强兼容模式**后，Galvados 将在保持原生多媒体功能完整的同时，无感补齐上述历史内部导出符号：
+* **免改包直连**：无需手动对第三方汉化补丁执行十六进制改串或重新编译代理 DLL。
+* **容器级按需隔离**：仅在勾选开启的容器内生效，避免影响无需兼容补丁的其他游戏环境。
 
 ## 截图
 
@@ -75,8 +101,49 @@
 ## 开发与贡献
 
 欢迎提交 Issue、功能建议和 Pull Request。如遇到特定引擎（如 KiriKiri、BGI、AdvHD 等）的兼容性或字体渲染问题，欢迎附上游戏名称、引擎类型与诊断日志反馈。
+## 增强兼容模式原理
+#### 一、自研 WinMM 双模块兼容转发桥接
 
-### 本地运行
+许多基于 `winmm.dll` 劫持注入的汉化包与 MOD 补丁（如使用 AheadLib 生成的代理库），在 `DllMain` 初始化阶段会通过 `GetSystemDirectory` 加载容器系统目录下的 `winmm.dll`，并对其导出表执行逐项 `GetProcAddress` 非空自检。
+
+然而，标准 Wine 运行库内置的 32/64 位 `winmm.dll` 仅导出了 186 个常规多媒体接口，在 `GetDriverModuleHandle` 与 `OpenDriver` 之间缺失了 `NotifyCallbackData`，同时也未导出 `WOW32DriverCallback`、`mci32Message` 等 13+ 个早期 Windows 内部 / WOW32 遗留符号，导致补丁自检直接弹窗终止进程。
+
+开启**增强兼容模式**后，Galvados 无需引入任何闭源外部 Windows 系统文件，直接通过**内置自研双模块 PE 转发桥接**彻底解决该问题，同时 100% 保留 macOS CoreAudio 原生音频支持：
+
+* **原生引擎副本（`winmb.dll`）**：将 Wine 运行库内置的 32/64 位 `winmm.dll` 复制并等长重命名为 `winmb.dll`（同步修改 PE 导出表模块名），部署至容器的 `syswow64` 与 `system32` 目录。
+* **极简原生 PE 桥接库（`winmm.dll`，约 4 KB）**：在容器系统目录生成不含 `Wine builtin DLL` 标记的开源 Native PE 桥接模块，实现接口分流：
+  * **186 个标准多媒体函数**：通过 PE 导出表转发器（Export Forwarder，如 `winmb.timeGetTime`、`winmb.waveOutOpen`）零开销直通 `winmb.dll`，确保 BGM、语音与音效 100% 走 macOS CoreAudio 原生链路，不丢任何声音。
+  * **`NotifyCallbackData` 及 13+ 个历史遗留符号**：指向桥接模块内的安全空桩（Stub，恒返回 `0`），使汉化补丁的 `GetProcAddress` 全量符号校验一次性通过。
+
+##### 完整加载链路闭环（配合全局 `winmm=n,b` 覆写）
+
+```mermaid
+flowchart TD
+    A["Game.exe 启动"] --> B["加载游戏目录下的汉化 / MOD 补丁 winmm.dll"]
+    B --> C["补丁调用 LoadLibrary(&quot;C:\\windows\\system32\\winmm.dll&quot;)"]
+    C --> D["命中容器系统目录的 4 KB 桥接版 winmm.dll"]
+    D -->|校验 NotifyCallbackData 等遗留符号| E["安全空桩返回 0（校验通过）"]
+    D -->|调用实际多媒体与音频 API| F["导出表转发至 winmb.dll（Wine CoreAudio 正常发声）"]
+```
+
+---
+
+#### 二、老式 2D / Direct3D 8·9 引擎全屏无响应修复
+
+部分老式 2D 引擎（如 Majiro 引擎以及同期依赖 DirectDraw / Direct3D 8·9 的作品）在 Wine 中切换全屏后失去鼠标或键盘响应，通常是因为游戏调用了**独占全屏（Exclusive Fullscreen）与分辨率切换接口**，导致 Wine 的窗口驱动（如 macOS 的 `winemac.drv`）丢失输入焦点或卡死在渲染表面切换上。
+
+针对此类作品，可通过图形包装器拦截老旧的 DirectDraw / D3D8·9 调用，将其转为现代无边框全屏：
+
+1. **DirectDraw 游戏：使用 `cnc-ddraw`**
+   * 下载 `cnc-ddraw` 的 `ddraw.dll` 与 `ddraw.ini` 放入游戏主程序（`.exe`）同级目录。
+   * 在 `winecfg` 的 **函数库（Libraries）** 中添加 `ddraw` 覆盖项，设为 **原装先于内建（Native, then Builtin）**。
+   * 它会自动将独占全屏转为现代无边框窗口，并支持双线性及整数缩放。
+2. **Direct3D 8/9 游戏：使用开源 `DxWrapper`**
+   * Enhanced Compatibility Mode 可按静态导入提示授权安装适用的 x86 stub 与 DxWrapper 配置文件；已有的 dgVoodoo2 安装仍会识别，不会被覆盖或自动移除。
+
+
+
+### 本地编译开发
 
 准备好最新版 [Xcode](https://developer.apple.com/xcode/) 与对应版本的 macOS SDK。
 

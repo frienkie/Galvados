@@ -102,8 +102,14 @@ private final class SynchronizedLogWriter: Sendable {
 public extension Process {
     /// Run the process returning a stream output
     func runStream(name: String, fileHandle: FileHandle?) throws -> AsyncStream<ProcessOutput> {
+        try runStream(name: name, fileHandle: fileHandle, wrapperLease: nil)
+    }
+
+    internal func runStream(
+        name: String, fileHandle: FileHandle?, wrapperLease: SharedSaveFileLock?
+    ) throws -> AsyncStream<ProcessOutput> {
         let logWriter = SynchronizedLogWriter(fileHandle)
-        let stream = makeStream(name: name, logWriter: logWriter)
+        let stream = makeStream(name: name, logWriter: logWriter, wrapperLease: wrapperLease)
         self.logProcessInfo(name: name)
         fileHandle?.writeInfo(for: self)
         do {
@@ -116,7 +122,9 @@ public extension Process {
         return stream
     }
 
-    private func makeStream(name: String, logWriter: SynchronizedLogWriter) -> AsyncStream<ProcessOutput> {
+    private func makeStream(
+        name: String, logWriter: SynchronizedLogWriter, wrapperLease: SharedSaveFileLock?
+    ) -> AsyncStream<ProcessOutput> {
         let pipe = Pipe()
         let errorPipe = Pipe()
         standardOutput = pipe
@@ -178,7 +186,10 @@ public extension Process {
             }
 
             terminationHandler = { (process: Process) in
-                defer { process.terminationHandler = nil }
+                defer {
+                    withExtendedLifetime(wrapperLease) {}
+                    process.terminationHandler = nil
+                }
                 pipe.fileHandleForReading.readabilityHandler = nil
                 errorPipe.fileHandleForReading.readabilityHandler = nil
 

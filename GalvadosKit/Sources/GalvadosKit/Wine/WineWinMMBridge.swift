@@ -204,11 +204,33 @@ enum WineWinMMBridge {
     /// Returns whether an override already names the requested DLL, preserving user intent.
     static func hasExplicitOverride(_ module: String, in overrides: String?) -> Bool {
         guard let overrides, !overrides.isEmpty else { return false }
-        let requested = module.lowercased()
-        return parseOverrideEntries(overrides).contains { entry in
-            let name = entry.name.lowercased()
-            return name == requested || name == "*" + requested
+        return parseOverrideEntries(overrides).contains { matchesOverride($0.name, module: module) }
+    }
+
+    static func allowsNativeFirst(_ module: String, in overrides: String?) -> Bool {
+        parseOverrideEntries(overrides ?? "").filter { matchesOverride($0.name, module: module) }.allSatisfy { entry in
+            let first = entry.mode.split(separator: ",", omittingEmptySubsequences: false).first?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return first == "n" || first == "native"
         }
+    }
+
+    static func applyingLocalWrappers(_ modules: [String], to defaults: String?, explicit: String?) -> String? {
+        guard !modules.isEmpty else { return defaults }
+        // Remove only graphics-backend defaults for these DLLs. User overrides are merged separately.
+        let remaining = parseOverrideEntries(defaults ?? "").filter { entry in
+            !modules.contains { matchesOverride(entry.name, module: $0) }
+        }.map { "\($0.name)=\($0.mode)" }
+        let wrappers = modules.filter { !hasExplicitOverride($0, in: explicit) }.map { "\($0)=n,b" }
+        let result = (remaining + wrappers).joined(separator: ";")
+        return result.isEmpty ? nil : result
+    }
+
+    private static func matchesOverride(_ name: String, module: String) -> Bool {
+        var basename = name.lowercased().split(whereSeparator: { $0 == "\\" || $0 == "/" }).last ?? ""
+        if basename.hasPrefix("*") { basename = basename.dropFirst() }
+        if basename.hasSuffix(".dll") { basename = basename.dropLast(4) }
+        return basename == module.lowercased()
     }
 
     /// Append a new entry without changing the order of existing (possibly conflicting) overrides.
