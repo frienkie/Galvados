@@ -76,6 +76,21 @@ private final class SynchronizedLogWriter: Sendable {
         }
     }
 
+    func launch(_ process: Process) throws {
+        try state.withLock { handle in
+            let start = ContinuousClock.now
+            do {
+                try process.run()
+            } catch {
+                handle?.write(line: "Process spawn failed: \(error.localizedDescription)\n")
+                throw error
+            }
+            let elapsed = start.duration(to: .now).components
+            let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
+            handle?.write(line: "Process spawned: pid=\(process.processIdentifier), spawn=\(milliseconds) ms\n")
+        }
+    }
+
     func close() throws {
         try state.withLock { handle in
             defer { handle = nil }
@@ -91,7 +106,13 @@ public extension Process {
         let stream = makeStream(name: name, logWriter: logWriter)
         self.logProcessInfo(name: name)
         fileHandle?.writeInfo(for: self)
-        try run()
+        do {
+            try logWriter.launch(self)
+        } catch {
+            terminationHandler = nil
+            try? logWriter.close()
+            throw error
+        }
         return stream
     }
 
@@ -157,6 +178,7 @@ public extension Process {
             }
 
             terminationHandler = { (process: Process) in
+                defer { process.terminationHandler = nil }
                 pipe.fileHandleForReading.readabilityHandler = nil
                 errorPipe.fileHandleForReading.readabilityHandler = nil
 

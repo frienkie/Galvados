@@ -21,8 +21,7 @@ import os
 
 // swiftlint:disable file_length type_body_length
 
-/// Holds a latency-critical macOS activity assertion while Windows programs
-/// run so App Nap and CPU QoS throttling cannot starve Wine's CoreAudio threads.
+/// Holds a latency-critical macOS activity assertion while Windows programs run.
 private final class WineAudioActivityTracker: Sendable {
     static let shared = WineAudioActivityTracker()
 
@@ -83,6 +82,29 @@ public enum WineLaunchError: LocalizedError, Sendable {
 }
 
 public class Wine {
+    private struct LaunchTimings {
+        private let start = ContinuousClock.now
+        private var last = ContinuousClock.now
+        private var samples: [String] = []
+
+        mutating func mark(_ phase: String) {
+            let now = ContinuousClock.now
+            samples.append("\(phase)=\(Self.milliseconds(last.duration(to: now)))")
+            last = now
+        }
+
+        func summary(backend: GraphicsBackend, enhancedCompatibility: Bool) -> String {
+            let total = Self.milliseconds(start.duration(to: last))
+            return samples.joined(separator: ", ")
+                + ", total=\(total), backend=\(backend.rawValue), enhancedCompatibility=\(enhancedCompatibility)"
+        }
+
+        static func milliseconds(_ duration: Duration) -> Int64 {
+            let (seconds, attoseconds) = duration.components
+            return seconds * 1_000 + attoseconds / 1_000_000_000_000_000
+        }
+    }
+
     private struct PreparedBackendKey: Equatable, Sendable {
         let backend: GraphicsBackend
         let metalFX: Bool
@@ -117,7 +139,11 @@ public class Wine {
     private static let wineLibFolder: URL = WhiskyWineInstaller.libraryFolder
         .appending(path: "Wine").appending(path: "lib").appending(path: "wine")
     /// Wine's 16-byte DOS stub signature for builtin placeholder DLLs at offset 0x40
-    private static let builtinMarker = Data("Wine builtin DLL".utf8)
+    static let builtinMarker = Data("Wine builtin DLL".utf8)
+    static let strippedDosStubBytes = Data([
+        0x0E, 0x1F, 0xBA, 0x0E, 0x00, 0xB4, 0x09, 0xCD,
+        0x21, 0xB8, 0x01, 0x4C, 0xCD, 0x21, 0x90, 0x90
+    ])
     /// Path to the `wine64` binary
     public static let wineBinary: URL = WhiskyWineInstaller.binFolder.appending(path: "wine64")
     /// Parth to the `wineserver` binary
@@ -165,15 +191,29 @@ public class Wine {
     /// Run a `wine` process with the given arguments and environment variables returning a stream of output
     public static func runWineProcess(
         name: String? = nil, args: [String], bottle: Bottle, environment: [String: String] = [:],
-        directory: URL? = nil, executableURL: URL? = nil, interactive: Bool = false
+        directory: URL? = nil, executableURL: URL? = nil, interactive: Bool = false,
+        enhancedCompatibilityMode: Bool = false
+    ) throws -> AsyncStream<ProcessOutput> {
+        let launchEnvironment = prepareProgramEnvironment(
+            for: bottle, executableURL: executableURL, environment: environment,
+            enhancedCompatibilityMode: enhancedCompatibilityMode
+        )
+        return try runPreparedWineProcess(
+            name: name, args: args, bottle: bottle, environment: launchEnvironment,
+            directory: directory, interactive: interactive
+        )
+    }
+
+    private static func runPreparedWineProcess(
+        name: String?, args: [String], bottle: Bottle, environment: [String: String],
+        directory: URL?, interactive: Bool, launchTimings: String? = nil
     ) throws -> AsyncStream<ProcessOutput> {
         let fileHandle = try makeFileHandle()
         fileHandle.writeApplicaitonInfo()
         fileHandle.writeInfo(for: bottle)
-
+        if let launchTimings { fileHandle.write(line: "Launch preparation (ms): \(launchTimings)\n\n") }
         return try runWineProcess(
-            name: name, args: args,
-            environment: constructWineEnvironment(for: bottle, executableURL: executableURL, environment: environment),
+            name: name, args: args, environment: environment,
             directory: directory, fileHandle: fileHandle, interactive: interactive
         )
     }
@@ -197,38 +237,54 @@ public class Wine {
     public static func runProgram(
         at url: URL, args: [String] = [], bottle: Bottle, environment: [String: String] = [:]
     ) async throws {
+        var timings = LaunchTimings()
+        // Read the current opt-ins for every launch, including existing shortcuts.
+        let compatibility = ProgramCompatibilitySettings.load(for: url, in: bottle.url)
+        let useEnhancedCompatibility = compatibility.isEnabled
         await WineBottleProvisioning.ensureBottleProvisioned(bottle: bottle)
+        timings.mark("provisioning")
         let resolvedBackend = resolveGraphicsBackend(for: bottle, executableURL: url)
         try prepareGraphicsBackend(for: bottle, executableURL: url)
         if resolvedBackend == .d3dMetal, shouldSteerToDXVK(executableURL: url) {
             try? await writeSteeredDXVKAppDefaults(for: url, bottle: bottle)
         }
+        timings.mark("graphics")
 
         ensurePersistentServer(for: bottle)
+        timings.mark("wineserver")
         WineAudioActivityTracker.shared.beginProgramSession()
         beginActiveProgram(for: bottle.url)
         defer { endActiveProgram(for: bottle.url) }
+        let sharedSaves = beginSharedSaveSession(for: bottle, environment: environment)
+        defer { sharedSaves?.finish() }
+        timings.mark("sharedSaves")
+        if (environment["WINEPREFIX"] ?? bottle.url.path) == bottle.url.path {
+            await applyDisplayModeset(for: url, bottle: bottle, enabled: compatibility.emulateModeset == true)
+        }
+        timings.mark("displayCompatibility")
+        let launchEnvironment = prepareProgramEnvironment(
+            for: bottle, executableURL: url, environment: environment,
+            enhancedCompatibilityMode: useEnhancedCompatibility
+        )
+        timings.mark("environmentAndWinMM")
 
         let launchArgs: [String]
         if url.pathExtension.lowercased() == "exe" {
             launchArgs = [url.path(percentEncoded: false)] + args
         } else {
-            launchArgs = ["start", "/unix", url.path(percentEncoded: false)] + args
+            launchArgs = ["start", "/wait", "/unix", url.path(percentEncoded: false)] + args
         }
 
-        @Sendable func executeOnce() async throws -> (status: Int32, syncFailed: Bool, syncDetail: String) {
+        let launchTimings = timings.summary(backend: resolvedBackend, enhancedCompatibility: useEnhancedCompatibility)
+        @Sendable func executeOnce(attempt: Int) async throws -> (status: Int32, syncFailed: Bool, syncDetail: String) {
             var syncFailed = false
             var syncDetail = ""
             var status: Int32 = 0
 
-            for await output in try Self.runWineProcess(
-                name: url.lastPathComponent,
-                args: launchArgs,
-                bottle: bottle,
-                environment: environment,
-                directory: url.deletingLastPathComponent(),
-                executableURL: url,
-                interactive: true
+            for await output in try Self.runPreparedWineProcess(
+                name: url.lastPathComponent, args: launchArgs, bottle: bottle, environment: launchEnvironment,
+                directory: url.deletingLastPathComponent(), interactive: true,
+                launchTimings: "\(launchTimings), attempt=\(attempt)"
             ) {
                 switch output {
                 case let .error(line), let .message(line):
@@ -249,11 +305,14 @@ public class Wine {
             return (status, syncFailed, syncDetail)
         }
 
-        var outcome = try await executeOnce()
+        var outcome = try await executeOnce(attempt: 1)
         if outcome.syncFailed && outcome.status != 0 {
+            let retryStart = ContinuousClock.now
             forceResetServerSynchronously(for: bottle)
             ensurePersistentServer(for: bottle, markReady: true)
-            outcome = try await executeOnce()
+            let elapsed = LaunchTimings.milliseconds(retryStart.duration(to: .now))
+            Logger.wineKit.notice("Wine synchronization retry prepared in \(elapsed) ms")
+            outcome = try await executeOnce(attempt: 2)
         }
         if outcome.syncFailed && outcome.status != 0 {
             throw WineLaunchError.syncBootstrapFailed(outcome.syncDetail)
@@ -470,14 +529,16 @@ public class Wine {
     public static func generateRunCommand(
         at url: URL, bottle: Bottle, args: String, environment: [String: String]
     ) -> String {
-        try? prepareGraphicsBackend(for: bottle, executableURL: url)
-        var wineCmd = "\(wineBinary.esc) start /unix \(url.esc) \(args)"
-        let env = constructWineEnvironment(for: bottle, executableURL: url, environment: environment)
-        for environment in env {
-            wineCmd = "\(environment.key)=\"\(environment.value)\" " + wineCmd
-        }
-
-        return wineCmd
+        let launcher = Bundle.main.url(forResource: "GalvadosCmd", withExtension: nil)
+            ?? CommandLine.arguments.first.map { URL(filePath: $0) }
+        guard let launcher, launcher.lastPathComponent != "Galvados" else { return "false" }
+        let metadata = (try? JSONEncoder().encode(environment).base64EncodedString()) ?? ""
+        let command = [launcher.path, "launch-program", bottle.url.path, url.path, metadata, "--"]
+            .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+            .joined(separator: " ")
+        // Program arguments are intentionally shell syntax in the Terminal/shortcut path,
+        // but paths and launch metadata above are always passed as literal arguments.
+        return args.isEmpty ? command : "\(command) \(args)"
     }
 
     public static func generateTerminalEnvironmentCommand(bottle: Bottle) -> String {
@@ -527,26 +588,52 @@ public class Wine {
     public static func runWine(
         _ args: [String], bottle: Bottle?, environment: [String: String] = [:]
     ) async throws -> String {
+        try await runWine(args, bottle: bottle, environment: environment, executableURL: nil)
+    }
+
+    private static func runWine(
+        _ args: [String], bottle: Bottle?, environment: [String: String], executableURL: URL?,
+        enhancedCompatibilityMode: Bool = false
+    ) async throws -> String {
+        try await runWineCommand(
+            args, bottle: bottle, environment: environment, executableURL: executableURL,
+            enhancedCompatibilityMode: enhancedCompatibilityMode
+        ).output
+    }
+
+    private static func runWineCommand(
+        _ args: [String], bottle: Bottle?, environment: [String: String] = [:], executableURL: URL? = nil,
+        enhancedCompatibilityMode: Bool = false
+    ) async throws -> (output: String, status: Int32) {
         var result: [String] = []
+        var status: Int32 = -1
         let fileHandle = try makeFileHandle()
         fileHandle.writeApplicaitonInfo()
         var environment = environment
 
-        if let bottle = bottle {
+        if let bottle {
             fileHandle.writeInfo(for: bottle)
-            environment = constructWineEnvironment(for: bottle, environment: environment)
+            environment = prepareProgramEnvironment(
+                for: bottle, executableURL: executableURL, environment: environment,
+                enhancedCompatibilityMode: enhancedCompatibilityMode
+            )
         }
 
-        for await output in try runWineProcess(args: args, environment: environment, fileHandle: fileHandle) {
+        for await output in try runWineProcess(
+            args: args, environment: environment, directory: executableURL?.deletingLastPathComponent(),
+            fileHandle: fileHandle
+        ) {
             switch output {
-            case .started, .terminated:
+            case .started:
                 break
+            case .terminated(let process):
+                status = process.terminationStatus
             case .message(let message), .error(let message):
                 result.append(message)
             }
         }
 
-        return result.joined()
+        return (result.joined(), status)
     }
 
     public static func wineVersion() async throws -> String {
@@ -563,13 +650,28 @@ public class Wine {
     @discardableResult
     public static func runBatchFile(url: URL, bottle: Bottle) async throws -> String {
         await WineBottleProvisioning.ensureBottleProvisioned(bottle: bottle)
+        try prepareGraphicsBackend(for: bottle, executableURL: url)
         WineAudioActivityTracker.shared.beginProgramSession()
-        let locale = WineBottleProvisioning.resolveLocale(bottle: bottle, executableURL: url)
-        return try await runWine(
-            ["cmd", "/c", url.path(percentEncoded: false)],
-            bottle: bottle,
-            environment: ["LC_ALL": locale, "LANG": locale]
-        )
+        beginActiveProgram(for: bottle.url)
+        defer { endActiveProgram(for: bottle.url) }
+        let sharedSaves = beginSharedSaveSession(for: bottle, environment: [:])
+        defer { sharedSaves?.finish() }
+        return try await runWineCommand(
+            ["cmd", "/c", url.path(percentEncoded: false)], bottle: bottle, executableURL: url,
+            enhancedCompatibilityMode: ProgramCompatibilitySettings.isEnabled(for: url, in: bottle.url)
+        ).output
+    }
+
+    private static func beginSharedSaveSession(
+        for bottle: Bottle, environment: [String: String]
+    ) -> WineSharedSaves.Session? {
+        if let prefix = environment["WINEPREFIX"], prefix != bottle.url.path { return nil }
+        do {
+            return try WineSharedSaves.begin(bottle: bottle.url)
+        } catch {
+            Logger.wineKit.error("Could not prepare shared saves: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
     }
 
     public static func killBottle(bottle: Bottle) throws {
@@ -631,12 +733,8 @@ public class Wine {
         guard FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) else { return }
         let handle = try FileHandle(forUpdating: fileURL)
         defer { try? handle.close() }
-        let dosCode: [UInt8] = [
-            0x0E, 0x1F, 0xBA, 0x0E, 0x00, 0xB4, 0x09, 0xCD,
-            0x21, 0xB8, 0x01, 0x4C, 0xCD, 0x21, 0x90, 0x90
-        ]
         try handle.seek(toOffset: 0x40)
-        try handle.write(contentsOf: Data(dosCode))
+        try handle.write(contentsOf: strippedDosStubBytes)
     }
 
     static func isStrippedCopy(_ deployed: URL, of original: URL) -> Bool {
@@ -908,6 +1006,71 @@ public class Wine {
         try? fileManager.copyItem(at: builtin, to: target)
     }
 
+    /// Win32u uses this per-app key even on macOS.
+    static func displayModesetRegistryPath(for executableURL: URL) -> (section: String, key: String)? {
+        guard executableURL.pathExtension.lowercased() == "exe" else { return nil }
+        let name = executableURL.lastPathComponent.lowercased()
+        guard !name.contains("\\"), name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        let section = ["Software", "Wine", "AppDefaults", name, "X11 Driver"].joined(separator: "\\")
+        return (section, "HKCU\\" + section)
+    }
+
+    /// Never replace a value set outside Galvados.
+    private static func applyDisplayModeset(for executableURL: URL, bottle: Bottle, enabled: Bool) async {
+        guard let path = displayModesetRegistryPath(for: executableURL) else { return }
+        let prefix = bottle.url.standardizedFileURL.resolvingSymlinksInPath()
+        let receipt = ProgramCompatibilitySettings.modesetReceiptURL(for: executableURL, in: prefix)
+        let fm = FileManager.default
+        guard enabled || fm.fileExists(atPath: receipt.path) else { return }
+        let directory = receipt.deletingLastPathComponent()
+        guard let folder = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              folder.isDirectory == true, folder.isSymbolicLink == false else { return }
+        do {
+            let lock = try SharedSaveFileLock(at: receipt.appendingPathExtension("lock"), mode: .serialized)
+            defer { lock.close() }
+            let receiptInfo = try? receipt.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            let hasReceipt = receiptInfo?.isRegularFile == true && receiptInfo?.isSymbolicLink == false
+            if !hasReceipt {
+                guard enabled, receiptInfo?.isSymbolicLink != true, !fm.fileExists(atPath: receipt.path) else { return }
+            }
+            let value = "EmulateModeset"
+            if enabled, readLocalRegistryValue(
+                bottle: bottle, hiveFile: "user.reg", fullKey: path.key, section: path.section, name: value, type: .string
+            ) != nil { return }
+            try await updateDisplayModeset(bottle: bottle, key: path.key, value: value, receipt: receipt, enabled: enabled)
+        } catch {
+            Logger.wineKit.error("Could not apply display mode setting: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    private static func updateDisplayModeset(
+        bottle: Bottle, key: String, value: String, receipt: URL, enabled: Bool
+    ) async throws {
+        // Wine treats a leading 'y' as true. The suffix lets us identify values we own for rollback.
+        let managed = "y:Galvados"
+        let locale = ["LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"]
+        let result = try await runWineCommand(["reg", "query", key, "-v", value], bottle: bottle, environment: locale)
+        let missing = result.status == 1 && result.output.contains("Unable to find the specified registry ")
+        guard result.status == 0 || missing else { throw WineInterfaceError.commandFailed(result.status) }
+        if enabled {
+            guard missing else { return }
+            try Data().write(to: receipt, options: .atomic)
+            try await addRegistryKey(bottle: bottle, key: key, name: value, data: managed, type: .string)
+        } else {
+            if result.status == 0, result.output.split(whereSeparator: \.isNewline).contains(where: { line in
+                line.split(whereSeparator: \.isWhitespace).map(String.init) == [value, "REG_SZ", managed]
+            }) {
+                let deletion = try await runWineCommand(["reg", "delete", key, "-v", value, "-f"], bottle: bottle)
+                guard deletion.status == 0 else { throw WineInterfaceError.commandFailed(deletion.status) }
+                let overlayKey = RegistryOverlayKey(
+                    bottlePath: bottleKey(for: bottle.url), key: key.lowercased(), name: value.lowercased()
+                )
+                sessionState.withLock { _ = $0.registryOverlay.removeValue(forKey: overlayKey) }
+            }
+            try FileManager.default.removeItem(at: receipt)
+        }
+    }
+
     private static func writeSteeredDXVKAppDefaults(for executableURL: URL, bottle: Bottle) async throws {
         var targets = [executableURL.lastPathComponent]
         let knownHelpers = [
@@ -942,6 +1105,45 @@ public class Wine {
         try ("\u{FEFF}" + document).write(to: regURL, atomically: true, encoding: .utf16LittleEndian)
         defer { try? FileManager.default.removeItem(at: regURL) }
         _ = try await runWine(["reg", "import", regURL.path(percentEncoded: false)], bottle: bottle)
+    }
+
+    /// Prepare the per-launch WinMM override after the graphics backend has set its DLL overrides.
+    private static func prepareProgramEnvironment(
+        for bottle: Bottle, executableURL: URL?, environment: [String: String],
+        enhancedCompatibilityMode: Bool = false
+    ) -> [String: String] {
+        var result = constructWineEnvironment(for: bottle, executableURL: executableURL, environment: environment)
+        guard let executableURL else { return result }
+        guard result["WINEPREFIX"] == bottle.url.path else { return result }
+        guard enhancedCompatibilityMode else { return result }
+
+        if let detectedOverrides = try? WineLegacyGraphicsCompatibility.nativeDLLOverrides(for: executableURL) {
+            let existingOverrides = result["WINEDLLOVERRIDES"]
+            for name in detectedOverrides where !WineWinMMBridge.hasExplicitOverride(name, in: existingOverrides) {
+                result["WINEDLLOVERRIDES"] = WineWinMMBridge.mergeDLLOverrides(
+                    result["WINEDLLOVERRIDES"], appending: "\(name)=n,b"
+                )
+            }
+        }
+
+        let overrides = result["WINEDLLOVERRIDES"]
+        let autoEnable = !WineWinMMBridge.overridesExplicitlyConfigureWinMM(overrides)
+            && WineWinMMBridge.hasLocalWinMMProxy(for: executableURL)
+        guard autoEnable || WineWinMMBridge.overridesRequestNativeWinMM(overrides) else { return result }
+        do {
+            try WineWinMMBridge.ensureBridgeDeployed(inBottle: bottle.url)
+            if autoEnable {
+                result["WINEDLLOVERRIDES"] = WineWinMMBridge.mergeDLLOverrides(overrides, appending: "winmm=n,b")
+            }
+        } catch {
+            // Keep explicit overrides. For automatic detection, fall back to the builtin
+            // instead of loading a proxy without a working system WinMM bridge.
+            Logger.wineKit.error("Failed to prepare WinMM compatibility bridge: \(error.localizedDescription)")
+            if autoEnable {
+                result["WINEDLLOVERRIDES"] = WineWinMMBridge.mergeDLLOverrides(overrides, appending: "winmm=b")
+            }
+        }
+        return result
     }
 
     /// Construct an environment merging the bottle values with the given values
@@ -1027,8 +1229,16 @@ public class Wine {
     }
 }
 
-enum WineInterfaceError: Error {
+enum WineInterfaceError: LocalizedError {
     case invalidResponce
+    case commandFailed(Int32)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidResponce: return nil
+        case .commandFailed(let status): return "Wine registry command exited with status \(status)."
+        }
+    }
 }
 
 enum RegistryType: String {
@@ -1069,10 +1279,10 @@ extension Wine {
     private static func addRegistryKey(
         bottle: Bottle, key: String, name: String, data: String, type: RegistryType
     ) async throws {
-        try await runWine(
-            ["reg", "add", key, "-v", name, "-t", type.rawValue, "-d", data, "-f"],
-            bottle: bottle
+        let result = try await runWineCommand(
+            ["reg", "add", key, "-v", name, "-t", type.rawValue, "-d", data, "-f"], bottle: bottle
         )
+        guard result.status == 0 else { throw WineInterfaceError.commandFailed(result.status) }
         let overlayValue: String
         if type == .dword, let intVal = Int(data) {
             overlayValue = "0x" + String(intVal, radix: 16)

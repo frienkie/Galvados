@@ -24,7 +24,7 @@ import SemanticVersion
 import ArgumentParser
 
 @main
-struct Galvados: ParsableCommand {
+struct Galvados: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "galvados",
         abstract: "A CLI interface for Galvados.",
@@ -35,6 +35,7 @@ struct Galvados: ParsableCommand {
                       Delete.self,
                       Remove.self,
                       Run.self,
+                      LaunchProgram.self,
                       Shellenv.self
                       /*Install.self,
                       Uninstall.self*/])
@@ -177,6 +178,34 @@ extension Galvados {
             let url = URL(fileURLWithPath: path)
             let program = Program(url: url, bottle: bottle)
             program.runInTerminal()
+        }
+    }
+
+    struct LaunchProgram: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(shouldDisplay: false)
+
+        @Argument var bottlePath: String
+        @Argument var programPath: String
+        @Argument var encodedEnvironment: String
+        @Argument(parsing: .captureForPassthrough) var args: [String] = []
+
+        func run() async throws {
+            guard let data = Data(base64Encoded: encodedEnvironment) else {
+                throw ValidationError("Invalid program environment.")
+            }
+            let environment = try JSONDecoder().decode([String: String].self, from: data)
+            let bottleURL = URL(filePath: bottlePath, directoryHint: .isDirectory)
+            guard FileManager.default.fileExists(atPath: bottleURL.appending(path: "Metadata.plist").path) else {
+                throw ValidationError("The Galvados bottle could not be found.")
+            }
+            let bottle = Bottle(bottleUrl: bottleURL)
+            let program = URL(filePath: programPath)
+            let arguments = args.first == "--" ? Array(args.dropFirst()) : args
+            if program.pathExtension.lowercased() == "bat", arguments.isEmpty, environment.isEmpty {
+                try await Wine.runBatchFile(url: program, bottle: bottle)
+            } else {
+                try await Wine.runProgram(at: program, args: arguments, bottle: bottle, environment: environment)
+            }
         }
     }
 

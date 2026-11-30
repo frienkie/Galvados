@@ -47,6 +47,16 @@ struct ProgramView: View {
                 }
             }
             EnvironmentArgView(program: program, isExpanded: $envArgsSectionExpanded)
+            Section {
+                Toggle("program.enhancedCompatibilityMode", isOn: $program.enhancedCompatibilityMode)
+                    .toggleStyle(.switch)
+                    .help("program.enhancedCompatibilityMode.help")
+                if program.url.pathExtension.lowercased() == "exe" {
+                    Toggle("program.emulateModeset", isOn: $program.emulateModeset)
+                        .toggleStyle(.switch)
+                        .help("program.emulateModeset.help")
+                }
+            }
         }
         .bottomBar {
             HStack {

@@ -36,6 +36,30 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         didSet { saveSettings() }
     }
 
+    @Published public var enhancedCompatibilityMode: Bool {
+        didSet {
+            guard enhancedCompatibilityMode != oldValue else { return }
+            updateCompatibilitySettings { $0.isEnabled = enhancedCompatibilityMode }
+        }
+    }
+
+    @Published public var emulateModeset: Bool {
+        didSet {
+            guard emulateModeset != oldValue else { return }
+            updateCompatibilitySettings { $0.emulateModeset = emulateModeset }
+        }
+    }
+
+    private func updateCompatibilitySettings(_ update: (inout ProgramCompatibilitySettings) -> Void) {
+        var options = ProgramCompatibilitySettings.load(for: url, in: bottle.url)
+        update(&options)
+        do {
+            try options.save(for: url, in: bottle.url)
+        } catch {
+            Logger.wineKit.error("Could not save program compatibility settings: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
     @Published public var pinned: Bool {
         didSet {
             if pinned {
@@ -72,6 +96,10 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         self.bottle = bottle
         self.url = url
         self.pinned = bottle.settings.pins.contains(where: { $0.url == url })
+
+        let compatibility = ProgramCompatibilitySettings.load(for: url, in: bottle.url)
+        self.enhancedCompatibilityMode = compatibility.isEnabled
+        self.emulateModeset = compatibility.emulateModeset ?? false
 
         // Warning: This will break if two programs share the same name such as "Launch.exe"
         // Best to add some sort of UUID in the path or file

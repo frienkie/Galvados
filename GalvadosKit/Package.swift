@@ -37,7 +37,8 @@ let package = Package(
         .target(
             name: "GalvadosKit",
             dependencies: ["SemanticVersion"]
-        )
+        ),
+        .testTarget(name: "GalvadosKitTests", dependencies: ["GalvadosKit"])
     ],
     swiftLanguageModes: [.v6]
 )

@@ -56,7 +56,6 @@ public enum WineBottleProvisioning {
         var runtimeFontsFolders: Set<String> = []
         var provisionedBottles: Set<String> = []
         var reconciledProfiles: Set<String> = []
-        var linkedAppDataTargets: [String: String] = [:]
         var localeCache: [String: String?] = [:]
     }
 
@@ -153,8 +152,7 @@ public enum WineBottleProvisioning {
     }
 
     /// Reconciles `drive_c/users/crossover` and `drive_c/users/<macOS-username>`
-    /// so save data and user profiles stay accessible across CrossOver/Wine upgrades,
-    /// and redirects each real profile's `AppData` to the shared macOS host directory.
+    /// so save data and user profiles stay accessible across CrossOver/Wine upgrades.
     public static func reconcileUserProfile(bottleURL: URL) {
         let bottleKey = bottleURL.standardizedFileURL.path(percentEncoded: false)
         let profileAlreadyReconciled = cache.withLock { $0.reconciledProfiles.contains(bottleKey) }
@@ -183,244 +181,6 @@ public enum WineBottleProvisioning {
                     }
                 }
                 _ = cache.withLock { $0.reconciledProfiles.insert(bottleKey) }
-            }
-        }
-
-        reconcileSharedAppData(bottleURL: bottleURL)
-    }
-
-    /// Ensures the shared macOS `AppData` host directory and its standard
-    /// Windows subdirectories (`Local`, `Local/Temp`, `LocalLow`, `Roaming`) exist.
-    public static func ensureSharedAppDataDirectory(
-        at sharedURL: URL = BottleData.sharedAppDataDir
-    ) throws {
-        let fileManager = FileManager.default
-        let resolvedURL = sharedURL.standardizedFileURL
-        try fileManager.createDirectory(at: resolvedURL, withIntermediateDirectories: true)
-        for sub in ["Local", "Local/Temp", "LocalLow", "Roaming"] {
-            try fileManager.createDirectory(
-                at: resolvedURL.appending(path: sub),
-                withIntermediateDirectories: true
-            )
-        }
-    }
-
-    /// Migrates any existing `drive_c/users/<user>/AppData` data losslessly into
-    /// `sharedAppDataURL` (keeping the newest file on conflict) and replaces
-    /// each real profile's `AppData` with a symlink pointing to `sharedAppDataURL`.
-    public static func reconcileSharedAppData(
-        bottleURL: URL,
-        sharedAppDataURL: URL = BottleData.sharedAppDataDir
-    ) {
-        let bottleKey = bottleURL.standardizedFileURL.path(percentEncoded: false)
-        let targetURL = sharedAppDataURL.standardizedFileURL
-        let targetKey = targetURL.path(percentEncoded: false)
-
-        if cache.withLock({ $0.linkedAppDataTargets[bottleKey] == targetKey }) {
-            return
-        }
-
-        let fileManager = FileManager.default
-        let usersDir = bottleURL.appending(path: "drive_c").appending(path: "users")
-        guard let userEntries = try? fileManager.contentsOfDirectory(
-            at: usersDir,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
-
-        let realUserDirs = userEntries.filter { entry in
-            guard entry.lastPathComponent.lowercased() != "public" else { return false }
-            guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
-                return false
-            }
-            return values.isDirectory == true && values.isSymbolicLink != true
-        }
-        guard !realUserDirs.isEmpty else { return }
-
-        do {
-            try ensureSharedAppDataDirectory(at: targetURL)
-        } catch {
-            Logger.wineKit.error("Failed to create shared AppData directory at \(targetKey): \(error)")
-            return
-        }
-
-        var allLinked = true
-        for userDir in realUserDirs {
-            if !linkOrMigrateAppData(in: userDir, targetURL: targetURL, targetKey: targetKey) {
-                allLinked = false
-            }
-        }
-
-        if allLinked {
-            cache.withLock { $0.linkedAppDataTargets[bottleKey] = targetKey }
-        }
-    }
-
-    /// Merges saves from `oldSharedURL` into `newSharedURL` and relinks every
-    /// registered bottle's `AppData` to `newSharedURL`.
-    public static func migrateAndRelinkAllBottles(
-        bottleURLs: [URL],
-        from oldSharedURL: URL,
-        to newSharedURL: URL
-    ) {
-        let oldResolved = oldSharedURL.standardizedFileURL
-        let newResolved = newSharedURL.standardizedFileURL
-
-        do {
-            try ensureSharedAppDataDirectory(at: newResolved)
-            if oldResolved.path(percentEncoded: false) != newResolved.path(percentEncoded: false),
-               FileManager.default.fileExists(atPath: oldResolved.path(percentEncoded: false)) {
-                try mergeAppDataDirectory(from: oldResolved, to: newResolved, relativePath: "")
-            }
-        } catch {
-            Logger.wineKit.error("Failed to migrate shared AppData directory: \(error)")
-        }
-
-        cache.withLock { $0.linkedAppDataTargets.removeAll() }
-        for bottleURL in bottleURLs {
-            reconcileSharedAppData(bottleURL: bottleURL, sharedAppDataURL: newResolved)
-        }
-    }
-
-    private static func linkOrMigrateAppData(
-        in userDir: URL,
-        targetURL: URL,
-        targetKey: String
-    ) -> Bool {
-        let fileManager = FileManager.default
-        let appDataURL = userDir.appending(path: "AppData")
-        let appDataPath = appDataURL.path(percentEncoded: false)
-
-        if let attrs = try? fileManager.attributesOfItem(atPath: appDataPath) {
-            if attrs[.type] as? FileAttributeType == .typeSymbolicLink {
-                if let currentDest = try? fileManager.destinationOfSymbolicLink(atPath: appDataPath) {
-                    let currentResolved = URL(fileURLWithPath: currentDest, relativeTo: userDir)
-                        .standardizedFileURL.path(percentEncoded: false)
-                    if currentResolved == targetKey {
-                        return true
-                    }
-                }
-                do {
-                    try fileManager.removeItem(at: appDataURL)
-                    try fileManager.createSymbolicLink(at: appDataURL, withDestinationURL: targetURL)
-                    return true
-                } catch {
-                    Logger.wineKit.error("Failed to update AppData symlink at \(appDataPath): \(error)")
-                    return false
-                }
-            }
-
-            // Existing real directory or file: merge into shared directory before swapping with symlink.
-            if attrs[.type] as? FileAttributeType == .typeDirectory {
-                do {
-                    try mergeAppDataDirectory(from: appDataURL, to: targetURL, relativePath: "")
-                } catch {
-                    Logger.wineKit.error("Failed to merge existing AppData from \(appDataPath): \(error)")
-                    return false
-                }
-            }
-
-            let backupURL = userDir.appending(path: ".AppData.migrating-\(UUID().uuidString)")
-            do {
-                try fileManager.moveItem(at: appDataURL, to: backupURL)
-            } catch {
-                Logger.wineKit.error("Failed to stage AppData backup at \(appDataPath): \(error)")
-                return false
-            }
-
-            do {
-                try fileManager.createSymbolicLink(at: appDataURL, withDestinationURL: targetURL)
-                try? fileManager.removeItem(at: backupURL)
-                return true
-            } catch {
-                try? fileManager.moveItem(at: backupURL, to: appDataURL)
-                Logger.wineKit.error("Failed to create AppData symlink at \(appDataPath): \(error)")
-                return false
-            }
-        } else {
-            do {
-                try fileManager.createSymbolicLink(at: appDataURL, withDestinationURL: targetURL)
-                return true
-            } catch {
-                Logger.wineKit.error("Failed to create AppData symlink at \(appDataPath): \(error)")
-                return false
-            }
-        }
-    }
-
-    private static func mergeAppDataDirectory(
-        from sourceDir: URL,
-        to destinationDir: URL,
-        relativePath: String
-    ) throws {
-        let fileManager = FileManager.default
-        if !fileManager.fileExists(atPath: destinationDir.path(percentEncoded: false)) {
-            try fileManager.createDirectory(at: destinationDir, withIntermediateDirectories: true)
-        }
-
-        let entries = try fileManager.contentsOfDirectory(
-            at: sourceDir,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
-            options: []
-        )
-
-        for srcItem in entries {
-            let name = srcItem.lastPathComponent
-            let childRelative = relativePath.isEmpty ? name : "\(relativePath)/\(name)"
-
-            // Never copy transient Temp scratch files when merging AppData.
-            if childRelative.caseInsensitiveCompare("Local/Temp") == .orderedSame {
-                try? fileManager.createDirectory(
-                    at: destinationDir.appending(path: name),
-                    withIntermediateDirectories: true
-                )
-                continue
-            }
-
-            let dstItem = destinationDir.appending(path: name)
-            let dstPath = dstItem.path(percentEncoded: false)
-            let srcValues = try? srcItem.resourceValues(
-                forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
-            )
-
-            if srcValues?.isSymbolicLink == true {
-                if !fileManager.fileExists(atPath: dstPath) {
-                    try fileManager.copyItem(at: srcItem, to: dstItem)
-                }
-                continue
-            }
-
-            if srcValues?.isDirectory == true {
-                if let dstAttrs = try? fileManager.attributesOfItem(atPath: dstPath),
-                   dstAttrs[.type] as? FileAttributeType != .typeDirectory {
-                    continue
-                }
-                try mergeAppDataDirectory(from: srcItem, to: dstItem, relativePath: childRelative)
-                continue
-            }
-
-            if !fileManager.fileExists(atPath: dstPath) {
-                try fileManager.copyItem(at: srcItem, to: dstItem)
-            } else {
-                // Keep existing shared Windows shell boilerplate untouched; for save/config files,
-                // keep whichever copy has the newer modification timestamp.
-                let lowerRel = childRelative.lowercased()
-                if lowerRel.hasPrefix("roaming/microsoft/windows/") ||
-                    lowerRel.hasPrefix("local/microsoft/windows/") {
-                    continue
-                }
-
-                let dstValues = try? dstItem.resourceValues(forKeys: [.contentModificationDateKey])
-                let srcDate = srcValues?.contentModificationDate ?? .distantPast
-                let dstDate = dstValues?.contentModificationDate ?? .distantPast
-                if srcDate > dstDate {
-                    let tempCopy = destinationDir.appending(path: ".\(name).tmp-\(UUID().uuidString)")
-                    defer { try? fileManager.removeItem(at: tempCopy) }
-                    try fileManager.copyItem(at: srcItem, to: tempCopy)
-                    _ = try fileManager.replaceItemAt(dstItem, withItemAt: tempCopy)
-                }
             }
         }
     }
@@ -475,10 +235,7 @@ public enum WineBottleProvisioning {
             // Stop any lingering wineserver from an older runtime and refresh prefix DLLs.
             await Wine.restartServer(bottle: bottle)
             _ = try? await Wine.runWine(["wineboot", "-u"], bottle: bottle)
-            cache.withLock {
-                _ = $0.reconciledProfiles.remove(bottleKey)
-                _ = $0.linkedAppDataTargets.removeValue(forKey: bottleKey)
-            }
+            _ = cache.withLock { $0.reconciledProfiles.remove(bottleKey) }
             reconcileUserProfile(bottleURL: bottle.url)
 
             let regText = buildProvisioningRegistryDocument()

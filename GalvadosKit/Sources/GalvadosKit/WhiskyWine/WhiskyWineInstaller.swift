@@ -117,6 +117,7 @@ public class WhiskyWineInstaller {
 
         // Install default CN/JP/EN system font links into the runtime's global fonts folder.
         WineBottleProvisioning.resetCaches()
+        WineWinMMBridge.resetCache()
         WineBottleProvisioning.provisionRuntimeFonts(
             wineFontsFolder: library.appending(path: "Wine").appending(path: "share")
                 .appending(path: "wine").appending(path: "fonts")

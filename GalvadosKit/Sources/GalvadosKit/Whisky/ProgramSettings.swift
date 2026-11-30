@@ -16,6 +16,7 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import CryptoKit
 import Foundation
 
 public enum Locales: String, Codable, CaseIterable, Equatable, Sendable {
@@ -99,5 +100,44 @@ public struct ProgramSettings: Codable {
         encoder.outputFormat = .xml
         let data = try encoder.encode(self)
         try data.write(to: settingsURL)
+    }
+}
+
+/// Stored separately so executables with the same name do not share this opt-in.
+struct ProgramCompatibilitySettings: Codable {
+    var isEnabled = false
+    // Optional to preserve compatibility with existing opt-in property lists.
+    var emulateModeset: Bool?
+
+    static func load(for executableURL: URL, in bottleURL: URL) -> Self {
+        let url = fileURL(for: executableURL, in: bottleURL)
+        guard let data = try? Data(contentsOf: url),
+              let settings = try? PropertyListDecoder().decode(Self.self, from: data) else { return Self() }
+        return settings
+    }
+
+    static func isEnabled(for executableURL: URL, in bottleURL: URL) -> Bool {
+        load(for: executableURL, in: bottleURL).isEnabled
+    }
+
+    func save(for executableURL: URL, in bottleURL: URL) throws {
+        let url = Self.fileURL(for: executableURL, in: bottleURL)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListEncoder().encode(self).write(to: url, options: .atomic)
+    }
+
+    static func modesetReceiptURL(for executableURL: URL, in bottleURL: URL) -> URL {
+        // Wine's AppDefaults are keyed by basename, even though Galvados's opt-in is per path.
+        let name = executableURL.lastPathComponent.lowercased()
+        let identifier = SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined()
+        return bottleURL.appending(path: "Program Compatibility").appending(path: identifier)
+            .appendingPathExtension("modeset")
+    }
+
+    private static func fileURL(for executableURL: URL, in bottleURL: URL) -> URL {
+        let path = executableURL.standardizedFileURL.path(percentEncoded: false)
+        let identifier = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return bottleURL.appending(path: "Program Compatibility")
+            .appending(path: identifier).appendingPathExtension("plist")
     }
 }

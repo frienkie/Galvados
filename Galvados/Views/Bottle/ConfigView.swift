@@ -17,6 +17,7 @@
 //
 
 import SwiftUI
+import AppKit
 import GalvadosKit
 
 enum LoadingState {
@@ -218,6 +219,26 @@ struct ConfigView: View {
                 }
                 Button("button.winetricks") {
                     showWinetricksSheet.toggle()
+                }
+                Button("button.runCommand") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = true
+                    panel.canChooseDirectories = false
+                    panel.allowsMultipleSelection = false
+                    panel.begin { result in
+                        guard result == .OK, let url = panel.url else { return }
+                        Task(priority: .userInitiated) {
+                            do {
+                                if url.pathExtension.lowercased() == "bat" {
+                                    try await Wine.runBatchFile(url: url, bottle: bottle)
+                                } else {
+                                    try await Wine.runProgram(at: url, bottle: bottle)
+                                }
+                            } catch {
+                                print("Failed to run command: \(error)")
+                            }
+                        }
+                    }
                 }
                 Spacer()
                 Button("config.controlPanel") {

@@ -17,7 +17,6 @@
 //
 
 import Foundation
-import os
 import os.log
 import SemanticVersion
 
@@ -47,29 +46,18 @@ public struct BottleData: Codable {
     public static let defaultBottleDir = containerDir
         .appending(path: "Bottles")
 
-    public static let defaultSharedAppDataDir = containerDir
-        .appending(path: "AppData")
-
-    private static let cachedSharedAppDataLock = OSAllocatedUnfairLock<URL?>(initialState: nil)
-
-    public static var sharedAppDataDir: URL {
-        if let cached = cachedSharedAppDataLock.withLock({ $0 }) {
-            return cached
-        }
-        let resolved: URL
-        if let data = try? Data(contentsOf: bottleEntriesDir),
-           let decoded = try? PropertyListDecoder().decode(BottleData.self, from: data),
-           let customURL = decoded.sharedAppDataURL {
-            resolved = customURL
-        } else {
-            resolved = defaultSharedAppDataDir
-        }
-        cachedSharedAppDataLock.withLock { $0 = resolved }
-        return resolved
+    /// Only used to recognize legacy whole-AppData links during migration.
+    static var legacyAppDataRoots: [URL] {
+        let fallback = containerDir.appending(path: "AppData")
+        guard let data = try? Data(contentsOf: bottleEntriesDir),
+              let url = (try? PropertyListDecoder().decode(BottleData.self, from: data))?.sharedAppDataURL
+        else { return [fallback] }
+        return [url, fallback]
     }
 
-    public static func setCachedSharedAppDataDir(_ url: URL?) {
-        cachedSharedAppDataLock.withLock { $0 = url ?? defaultSharedAppDataDir }
+    static func registeredBottlePathsForSharedSaves() -> [URL] {
+        guard let data = try? Data(contentsOf: bottleEntriesDir) else { return [] }
+        return (try? PropertyListDecoder().decode(BottleDataMinimal.self, from: data))?.paths ?? []
     }
 
     static let currentVersion = SemanticVersion(1, 0, 0)
@@ -92,19 +80,8 @@ public struct BottleData: Codable {
         }
     }
 
-    /// Custom macOS host directory shared across all bottles for `C:/users/<user>/AppData`.
-    public var sharedAppDataURL: URL? {
-        didSet {
-            if entriesFile == Self.bottleEntriesDir {
-                Self.setCachedSharedAppDataDir(effectiveSharedAppDataDir)
-            }
-            encode()
-        }
-    }
-
-    public var effectiveSharedAppDataDir: URL {
-        sharedAppDataURL ?? Self.defaultSharedAppDataDir
-    }
+    /// Read-only migration metadata from older versions. Retained for bottles that have not run yet.
+    private var sharedAppDataURL: URL?
 
     public init() {
         self.init(entriesFile: Self.bottleEntriesDir)
@@ -118,9 +95,6 @@ public struct BottleData: Codable {
 
         if !decode() {
             encode()
-        }
-        if entriesFile == Self.bottleEntriesDir {
-            Self.setCachedSharedAppDataDir(effectiveSharedAppDataDir)
         }
     }
 

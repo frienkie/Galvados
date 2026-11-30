@@ -70,7 +70,7 @@ class ProgramShortcut {
             // falling back to QuickLook thumbnail or the Galvados AppIcon itself.
             if let shortcutIcon = await composeShortcutIcon(for: program.url) {
                 await MainActor.run {
-                    NSWorkspace.shared.setIcon(
+                    _ = NSWorkspace.shared.setIcon(
                         shortcutIcon,
                         forFile: app.path(percentEncoded: false),
                         options: NSWorkspace.IconCreationOptions()
