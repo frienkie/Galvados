@@ -120,10 +120,11 @@
 ```mermaid
 flowchart TD
     A["Game.exe 启动"] --> B["加载游戏目录下的汉化 / MOD 补丁 winmm.dll"]
-    B --> C["补丁调用 LoadLibrary(&quot;C:\\windows\\system32\\winmm.dll&quot;)"]
+    B --> C["补丁调用 LoadLibrary(#quot;C:\\windows\\system32\\winmm.dll#quot;)"]
     C --> D["命中容器系统目录的 4 KB 桥接版 winmm.dll"]
     D -->|校验 NotifyCallbackData 等遗留符号| E["安全空桩返回 0（校验通过）"]
     D -->|调用实际多媒体与音频 API| F["导出表转发至 winmb.dll（Wine CoreAudio 正常发声）"]
+
 ```
 
 ---
