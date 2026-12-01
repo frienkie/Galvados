@@ -297,12 +297,22 @@ struct WineSharedSaves {
     }
 
     private func needsLocalParent(_ directory: URL) throws -> Bool {
-        try files.children(directory).contains { key, url in
+        var memo: [URL: Bool] = [:]
+        return try needsLocalParent(directory, memo: &memo)
+    }
+
+    private func needsLocalParent(_ directory: URL, memo: inout [URL: Bool]) throws -> Bool {
+        if let cached = memo[directory] {
+            return cached
+        }
+        let needsLocal = try files.children(directory).contains { key, url in
             let kind = try SharedSaveFiles.kind(url)
             if !Self.isEligible(key) || kind == .link || kind == .other { return true }
-            if kind == .directory { return try needsLocalParent(url) }
+            if kind == .directory { return try needsLocalParent(url, memo: &memo) }
             return false
         }
+        memo[directory] = needsLocal
+        return needsLocal
     }
 
     private func unmapProgramData(_ folder: URL, relative: [String]) throws {

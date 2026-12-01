@@ -55,11 +55,6 @@ public struct PEFile: Hashable, Equatable, Sendable {
     /// The Section Table (Section Headers)
     public let sections: [Section]
 
-    public init?(url: URL?) throws {
-        guard let url else { return nil }
-        try self.init(url: url)
-    }
-
     public init(url: URL) throws {
         self.url = url
         let fileHandle = try FileHandle(forReadingFrom: url)
@@ -131,18 +126,6 @@ public struct PEFile: Hashable, Equatable, Sendable {
         }
     }
 
-    /// The Resource Directory Table
-    public var rsrc: ResourceDirectoryTable? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else {
-            return nil
-        }
-        defer {
-            try? handle.close()
-        }
-
-        return rsrc(handle: handle)
-    }
-
     /// The best icon for this executable
     /// - Returns: An `NSImage` if there is a renderable icon in the resource directory table
     public func bestIcon() -> NSImage? {
@@ -154,36 +137,64 @@ public struct PEFile: Hashable, Equatable, Sendable {
         }
 
         guard let rsrc = rsrc(handle: handle, types: [.icon]) else { return nil }
-        let icons = rsrc.allEntries
-            .compactMap { entry -> NSImage? in
-                guard let offset = entry.resolveRVA(sections: sections) else { return nil }
-                let bitmapInfo = BitmapInfoHeader(handle: handle, offset: UInt64(offset))
-                if bitmapInfo.size != 40 {
-                    do {
-                        try handle.seek(toOffset: UInt64(offset))
-                        if let iconData = try handle.read(upToCount: Int(entry.size)) {
-                            if let rep = NSBitmapImageRep(data: iconData) {
-                                let image = NSImage(size: rep.size)
-                                image.addRepresentation(rep)
-                                return image
-                            }
-                        }
-                    } catch {
-                        print("Failed to get icon")
-                    }
-                } else if bitmapInfo.colorFormat != .unknown {
-                    return bitmapInfo.renderBitmap(handle: handle, offset: UInt64(offset + bitmapInfo.size))
-                }
 
-                return nil
+        // 先读取各图标项尺寸头并按分辨率降序排列，仅解码首个有效的高清图标而非全量渲染
+        let candidates: [(entry: ResourceDataEntry, offset: UInt64, dimension: Int)] = rsrc.allEntries.compactMap { entry in
+            guard let offset = entry.resolveRVA(sections: sections) else { return nil }
+            let fileOffset = UInt64(offset)
+            let bitmapInfo = BitmapInfoHeader(handle: handle, offset: fileOffset)
+            if bitmapInfo.size != 40 {
+                let pngDimension = Self.readPNGIconDimension(handle: handle, offset: fileOffset)
+                return (entry, fileOffset, pngDimension ?? 256)
+            } else if bitmapInfo.colorFormat != .unknown, bitmapInfo.width > 0 {
+                return (entry, fileOffset, Int(bitmapInfo.width))
             }
-            .filter { $0.isValid }
+            return nil
+        }.sorted { $0.dimension > $1.dimension }
 
-        if !icons.isEmpty {
-            return icons.max(by: { $0.size.height < $1.size.height })
-        } else {
-            return NSImage()
+        for candidate in candidates {
+            let bitmapInfo = BitmapInfoHeader(handle: handle, offset: candidate.offset)
+            if bitmapInfo.size != 40 {
+                do {
+                    try handle.seek(toOffset: candidate.offset)
+                    if let iconData = try handle.read(upToCount: Int(candidate.entry.size)),
+                       let rep = NSBitmapImageRep(data: iconData) {
+                        let image = NSImage(size: rep.size)
+                        image.addRepresentation(rep)
+                        if image.isValid {
+                            return image
+                        }
+                    }
+                } catch {
+                    continue
+                }
+            } else if bitmapInfo.colorFormat != .unknown,
+                      let image = bitmapInfo.renderBitmap(
+                          handle: handle,
+                          offset: candidate.offset + UInt64(bitmapInfo.size)
+                      ),
+                      image.isValid {
+                return image
+            }
         }
+
+        return nil
+    }
+
+    private static func readPNGIconDimension(handle: FileHandle, offset: UInt64) -> Int? {
+        guard (try? handle.seek(toOffset: offset)) != nil,
+              let header = try? handle.read(upToCount: 24),
+              header.count == 24 else {
+            return nil
+        }
+        let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        guard Array(header.prefix(8)) == pngSignature else { return nil }
+        let idx = header.startIndex + 16
+        let width = (UInt32(header[idx]) << 24)
+            | (UInt32(header[idx + 1]) << 16)
+            | (UInt32(header[idx + 2]) << 8)
+            | UInt32(header[idx + 3])
+        return Int(width)
     }
 
     /// 提取 PE 文件中 VS_VERSIONINFO 的字符串信息（如 ProductName、FileDescription）

@@ -1,15 +1,6 @@
 {
-  "originHash" : "7cd091834713f49b310b0df2ab15f03d80115523a476e1cbb44414d5d6ec14a4",
+  "originHash" : "a2b4f4c74f6f7b29692d7e0d718374c0a0c393469cd41e8b173e3f2c24b0e579",
   "pins" : [
-    {
-      "identity" : "progress.swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/jkandzi/Progress.swift",
-      "state" : {
-        "revision" : "fed6598735d7982058690acf8f52a0a5fdaeb3e0",
-        "version" : "0.4.0"
-      }
-    },
     {
       "identity" : "semanticversion",
       "kind" : "remoteSourceControl",

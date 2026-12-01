@@ -54,28 +54,33 @@ extension GPTKImporter {
 
     static func installNVAPIBridge(intoLibraryFolder folder: URL, usingStore store: URL) throws {
         guard let source = nvapiBridgeSource(inStore: store) else { return }
-        guard !isNVAPIBridgeInstalled(inLibraryFolder: folder, usingStore: store) else { return }
         let fileManager = FileManager.default
         let destination = nvapiBridgePE(inLibraryFolder: folder)
         let backup = nvapiPlaceholderBackup(inLibraryFolder: folder)
         let link = nvapiBridgeUnixLink(inLibraryFolder: folder)
 
-        if fileManager.fileExists(atPath: destination.path(percentEncoded: false)) {
-            if !fileManager.fileExists(atPath: backup.path(percentEncoded: false)) {
-                try fileManager.copyItem(at: destination, to: backup)
+        // 若 PE 尚未替换为 Apple NVAPI，则先备份原占位文件再覆盖；即便 PE 已存在也要继续校验/补齐 unix 软链接
+        if !isNVAPIBridgeInstalled(inLibraryFolder: folder, usingStore: store) {
+            if fileManager.fileExists(atPath: destination.path(percentEncoded: false)) {
+                if !fileManager.fileExists(atPath: backup.path(percentEncoded: false)) {
+                    try fileManager.copyItem(at: destination, to: backup)
+                }
+                try fileManager.removeItem(at: destination)
             }
-            try fileManager.removeItem(at: destination)
+            try fileManager.copyItem(at: source, to: destination)
         }
-        try fileManager.copyItem(at: source, to: destination)
 
         try fileManager.createDirectory(
             at: link.deletingLastPathComponent(), withIntermediateDirectories: true
         )
-        try? fileManager.removeItem(at: link)
-        try fileManager.createSymbolicLink(
-            atPath: link.path(percentEncoded: false),
-            withDestinationPath: unixLinkDestination
-        )
+        let currentTarget = try? fileManager.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false))
+        if currentTarget != unixLinkDestination {
+            try? fileManager.removeItem(at: link)
+            try fileManager.createSymbolicLink(
+                atPath: link.path(percentEncoded: false),
+                withDestinationPath: unixLinkDestination
+            )
+        }
         logger.info("Installed Apple's NVAPI as \(nvapiBridgeName, privacy: .public)")
     }
 

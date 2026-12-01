@@ -7,23 +7,24 @@ import os
 public enum WineLegacyWrapperInstaller {
     public struct Plan: Equatable, Sendable {
         public enum Target: Equatable, Sendable {
-            case directDraw, gdi, direct3D8, direct3D8And9, direct3D9
+            case directDraw, direct3D8, direct3D8And9, direct3D9
         }
 
         public let target: Target
 
         public var wrapper: WineLegacyGraphicsCompatibility.Wrapper {
             switch target {
-            case .directDraw, .gdi: .cncDDraw
+            case .directDraw: .cncDDraw
             case .direct3D8, .direct3D8And9, .direct3D9: .dxWrapper
             }
         }
 
-        fileprivate var module: String {
+        var modules: [String] {
             switch target {
-            case .directDraw, .gdi: "ddraw"
-            case .direct3D8, .direct3D8And9: "d3d8"
-            case .direct3D9: "d3d9"
+            case .directDraw: ["ddraw"]
+            case .direct3D8: ["d3d8"]
+            case .direct3D9: ["d3d9"]
+            case .direct3D8And9: ["d3d8", "d3d9"]
             }
         }
     }
@@ -53,9 +54,11 @@ public enum WineLegacyWrapperInstaller {
     ]
     private static let legacyGraphics: Set<String> = ["ddraw.dll", "d3dimm.dll", "d3d8.dll", "d3d9.dll"]
 
-    static func recommendation(machine: UInt16, imports: Set<String>, hasGDIDrawing: Bool = false) -> Plan? {
-        // Both pinned archives ship only x86 DLLs for these graphics APIs.
-        guard machine == 0x014c, !imports.contains("d3dimm.dll") else { return nil }
+    static func recommendation(machine: UInt16, imports: Set<String>) -> Plan? {
+        // 固定版本的压缩包仅提供 32 位 x86 图形包装器 DLL，且排除新图形 API 或混合使用情况
+        guard machine == 0x014c,
+              !imports.contains("d3dimm.dll"),
+              imports.isDisjoint(with: newerGraphics) else { return nil }
         let directDraw = imports.contains("ddraw.dll")
         let d3d8 = imports.contains("d3d8.dll")
         let d3d9 = imports.contains("d3d9.dll")
@@ -63,12 +66,6 @@ public enum WineLegacyWrapperInstaller {
         if directDraw { return Plan(target: .directDraw) }
         if d3d8 { return Plan(target: d3d9 ? .direct3D8And9 : .direct3D8) }
         if d3d9 { return Plan(target: .direct3D9) }
-
-        // GDI is also used by launchers and modern engines. Require a drawing import; do not
-        // infer a GDI renderer when the executable also imports a newer graphics API.
-        if hasGDIDrawing, imports.contains("gdi32.dll"), imports.isDisjoint(with: newerGraphics) {
-            return Plan(target: .gdi)
-        }
         return nil
     }
 
@@ -81,50 +78,46 @@ public enum WineLegacyWrapperInstaller {
         guard let pe = try? PEFile(url: executable), pe.architecture == .x32, pe.coffFileHeader.machine == 0x014c,
               let imports = try? pe.staticImports() else { return .noMatch }
         let directory = executable.deletingLastPathComponent()
-        let plan: Plan?
-        if imports.dllNames.contains("ddraw.dll") {
-            plan = recommendation(machine: pe.coffFileHeader.machine, imports: imports.dllNames)
-        } else if imports.dllNames.contains("d3d8.dll") || imports.dllNames.contains("d3d9.dll") {
-            guard imports.dllNames.isDisjoint(with: newerGraphics) else { return .noMatch }
-            plan = recommendation(machine: pe.coffFileHeader.machine, imports: imports.dllNames)
-        } else if !imports.dllNames.isDisjoint(with: legacyGraphics) {
+        let combinedImports = try mergedStaticImports(from: imports.dllNames, in: directory)
+        guard let plan = recommendation(machine: pe.coffFileHeader.machine, imports: combinedImports) else {
             return .noMatch
-        } else if imports.dllNames.isDisjoint(with: newerGraphics), try detectsGDIDrawing(imports, in: directory) {
-            plan = Plan(target: .gdi)
-        } else {
-            plan = nil
         }
-        guard let plan else { return .noMatch }
         try rejectExistingWrapperFiles(in: directory)
-        guard WineWinMMBridge.allowsNativeFirst(plan.module, in: overrides),
-              plan.target != .direct3D8And9 || WineWinMMBridge.allowsNativeFirst("d3d9", in: overrides) else {
+        guard plan.modules.allSatisfy({ WineWinMMBridge.allowsNativeFirst($0, in: overrides) }) else {
             throw Failure.incompatibleOverrides
         }
         return .install(plan)
     }
 
-    private static func detectsGDIDrawing(_ imports: PEFile.StaticImports, in directory: URL) throws -> Bool {
-        // Some engines (e.g. ISM) draw from a local engine DLL instead of the executable.
-        // Inspect only directly imported DLLs alongside the executable, never recurse or search other paths.
+    private static func mergedStaticImports(from rootImports: Set<String>, in directory: URL) throws -> Set<String> {
+        // 若主程序自身已导入旧图形或新图形库，直接以主程序为准；否则进一步检查同目录直接静态导入的本地 x86 引擎 DLL
+        guard rootImports.isDisjoint(with: legacyGraphics), rootImports.isDisjoint(with: newerGraphics) else {
+            return rootImports
+        }
         let entries = try FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
         )
-        let localDLLs = entries.filter { entry in
+        var combined = rootImports
+        for entry in entries {
             let name = entry.lastPathComponent.lowercased()
-            return name.hasSuffix(".dll") && !name.contains("\\") && !name.contains(":") && imports.dllNames.contains(name)
-        }
-        var drawing = imports.hasGDIDrawing
-        for entry in localDLLs {
+            guard name.hasSuffix(".dll"), !name.contains("\\"), !name.contains(":"),
+                  rootImports.contains(name) else { continue }
             let values = try entry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
             guard let pe = try? PEFile(url: entry), pe.architecture == .x32, pe.coffFileHeader.machine == 0x014c,
                   let dependency = try? pe.staticImports() else { continue }
-            if !dependency.dllNames.isDisjoint(with: legacyGraphics) || !dependency.dllNames.isDisjoint(with: newerGraphics) {
-                return false
-            }
-            drawing = drawing || dependency.hasGDIDrawing
+            combined.formUnion(dependency.dllNames)
         }
-        return drawing
+        return combined
+    }
+
+    /// 检查游戏可执行文件同级目录是否存在任意已识别或未受管的图形包装器文件
+    public static func hasExistingWrapperFiles(beside executable: URL) -> Bool {
+        let directory = executable.deletingLastPathComponent()
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+            return false
+        }
+        return !wrapperNames.isDisjoint(with: names.map { $0.lowercased() })
     }
 
     @concurrent public static func install(
@@ -150,7 +143,10 @@ public enum WineLegacyWrapperInstaller {
     }
 
     @concurrent public static func removeManagedFiles(
-        _ receipts: [String: String], executable: URL, authorizedDirectory: URL
+        _ receipts: [String: String],
+        executable: URL,
+        authorizedDirectory: URL,
+        lockDirectory: URL? = nil
     ) async throws {
         guard !receipts.isEmpty else { return }
         let directory = authorizedDirectory.standardizedFileURL.resolvingSymlinksInPath()
@@ -158,7 +154,7 @@ public enum WineLegacyWrapperInstaller {
         guard directory.pathComponents == expected.pathComponents else { throw Failure.folderMismatch }
         let lock: SharedSaveFileLock
         do {
-            lock = try directoryLock(for: directory, mode: .exclusive)
+            lock = try directoryLock(for: directory, mode: .exclusive, lockDirectory: lockDirectory)
         } catch SharedSaveError.gamesRunning {
             throw Failure.gameInUse
         }
@@ -195,11 +191,16 @@ public enum WineLegacyWrapperInstaller {
         }
     }
 
-    static func directoryLock(for directory: URL, mode: SharedSaveFileLock.Mode) throws -> SharedSaveFileLock {
+    static func directoryLock(
+        for directory: URL,
+        mode: SharedSaveFileLock.Mode,
+        lockDirectory: URL? = nil
+    ) throws -> SharedSaveFileLock {
         let path = directory.standardizedFileURL.resolvingSymlinksInPath().path
         let hash = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
-        let lockURL = WhiskyWineInstaller.applicationFolder.appending(path: "Graphics Wrapper Locks")
-            .appending(path: hash + ".lock")
+        let baseLockDirectory = lockDirectory
+            ?? WhiskyWineInstaller.applicationFolder.appending(path: "Graphics Wrapper Locks")
+        let lockURL = baseLockDirectory.appending(path: hash + ".lock")
         return try SharedSaveFileLock(at: lockURL, mode: mode)
     }
 
@@ -233,8 +234,8 @@ public enum WineLegacyWrapperInstaller {
         case .dxWrapper:
             asset = Asset("https://github.com/elishacloud/dxwrapper/releases/download/v1.9.8700.25/dxwrapper.zip",
                           byteCount: 10_835_856, sha256: "e6aa4fc685115c8f73dee4ea2d446b6a1f8b57dd04db9889d2c6d1b6d7b8c825")
-            members = [("dxwrapper.dll", "dxwrapper.dll"), ("dxwrapper.ini", "dxwrapper.ini"),
-                       (plan.module + ".dll", "Stub/" + plan.module + ".dll")]
+            members = [("dxwrapper.dll", "dxwrapper.dll"), ("dxwrapper.ini", "dxwrapper.ini")]
+                + plan.modules.map { ($0 + ".dll", "Stub/" + $0 + ".dll") }
         }
         let request = URLRequest(url: asset.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         let (archive, response) = try await URLSession.shared.download(for: request)
@@ -248,12 +249,43 @@ public enum WineLegacyWrapperInstaller {
         return try members.map { member in
             try Task.checkCancellation()
             let data = try readMember(member.path, from: archive)
-            guard member.name == "dxwrapper.ini" else { return (member.name, data) }
-            return (member.name, try dxWrapperConfiguration(data, target: plan.target))
+            switch member.name {
+            case "ddraw.ini": return (member.name, try cncDDrawConfiguration(data))
+            case "dxwrapper.ini": return (member.name, try dxWrapperConfiguration(data, target: plan.target))
+            default: return (member.name, data)
+            }
         }
     }
 
-    private static func dxWrapperConfiguration(_ data: Data, target: Plan.Target) throws -> Data {
+    /// 定制 cnc-ddraw 默认配置：启用无边框全屏窗口（fullscreen=true + windowed=true）并保持原始宽高比（maintas=true）
+    static func cncDDrawConfiguration(_ data: Data) throws -> Data {
+        guard let text = String(data: data, encoding: .utf8) else { throw Failure.invalidDownload }
+        let lineEnding = text.contains("\r\n") ? "\r\n" : "\n"
+        var lines = text.components(separatedBy: lineEnding)
+        var inDDrawSection = false
+        var updatedKeys: Set<String> = []
+        let targetKeys: Set<String> = ["fullscreen", "windowed", "maintas"]
+
+        for index in lines.indices {
+            let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") {
+                inDDrawSection = trimmed.caseInsensitiveCompare("[ddraw]") == .orderedSame
+                continue
+            }
+            guard inDDrawSection, !trimmed.isEmpty, !trimmed.hasPrefix(";"), !trimmed.hasPrefix("#"),
+                  let eqIndex = trimmed.firstIndex(of: "=") else { continue }
+            let rawKey = trimmed[..<eqIndex].trimmingCharacters(in: .whitespaces)
+            let lowerKey = rawKey.lowercased()
+            guard targetKeys.contains(lowerKey) else { continue }
+            lines[index] = "\(rawKey)=true"
+            updatedKeys.insert(lowerKey)
+        }
+
+        guard updatedKeys == targetKeys else { throw Failure.invalidDownload }
+        return Data(lines.joined(separator: lineEnding).utf8)
+    }
+
+    static func dxWrapperConfiguration(_ data: Data, target: Plan.Target) throws -> Data {
         guard var configuration = String(data: data, encoding: .utf8) else { throw Failure.invalidDownload }
         let d3d8 = target == .direct3D8 || target == .direct3D8And9
         let d3d9 = target == .direct3D9 || target == .direct3D8And9
@@ -264,7 +296,39 @@ public enum WineLegacyWrapperInstaller {
         ).replacingOccurrences(
             of: "EnableD3d9Wrapper          = 0", with: "EnableD3d9Wrapper          = \(d3d9 ? 1 : 0)"
         )
-        return Data(configuration.utf8)
+
+        // 为老 Direct3D 8/9 游戏默认启用无边框全屏窗口模式（FullscreenWindowMode = 1）
+        let lineEnding = configuration.contains("\r\n") ? "\r\n" : "\n"
+        var lines = configuration.components(separatedBy: lineEnding)
+        var updatedFullscreenWindowMode = false
+
+        for index in lines.indices {
+            let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
+            let uncommented = trimmed.hasPrefix(";")
+                ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+                : trimmed
+            guard let eqIndex = uncommented.firstIndex(of: "="),
+                  uncommented[..<eqIndex].trimmingCharacters(in: .whitespaces)
+                    .caseInsensitiveCompare("FullscreenWindowMode") == .orderedSame else { continue }
+            let valueAndComment = uncommented[uncommented.index(after: eqIndex)...]
+            let commentSuffix = valueAndComment.firstIndex(of: ";")
+                .map { " " + String(valueAndComment[$0...]) } ?? ""
+            lines[index] = "FullscreenWindowMode       = 1\(commentSuffix)"
+            updatedFullscreenWindowMode = true
+            break
+        }
+
+        if !updatedFullscreenWindowMode {
+            if let sectionIndex = lines.firstIndex(where: {
+                $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("[d3d9]") == .orderedSame
+            }) {
+                lines.insert("FullscreenWindowMode       = 1", at: sectionIndex + 1)
+            } else {
+                lines.append(contentsOf: ["", "[d3d9]", "FullscreenWindowMode       = 1"])
+            }
+        }
+
+        return Data(lines.joined(separator: lineEnding).utf8)
     }
 
     private static func readMember(_ member: String, from archive: URL) throws -> Data {

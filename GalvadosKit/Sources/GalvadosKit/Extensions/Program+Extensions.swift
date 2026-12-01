@@ -41,9 +41,10 @@ extension Program {
 
         Task.detached(priority: .userInitiated) {
             try? await Task.sleep(for: .milliseconds(2500))
-            self.endLaunchDebounce(generation: launchGeneration)
-            await MainActor.run {
-                self.isLaunching = false
+            if self.endLaunchDebounce(generation: launchGeneration) {
+                await MainActor.run {
+                    self.isLaunching = false
+                }
             }
         }
 
@@ -52,14 +53,17 @@ extension Program {
                 try await Wine.runProgram(
                     at: self.url, args: arguments, bottle: self.bottle, environment: environment
                 )
-                self.endLaunchDebounce(generation: launchGeneration)
-                await MainActor.run {
-                    self.isLaunching = false
+                if self.endLaunchDebounce(generation: launchGeneration) {
+                    await MainActor.run {
+                        self.isLaunching = false
+                    }
                 }
             } catch {
-                self.endLaunchDebounce(generation: launchGeneration)
+                let didEnd = self.endLaunchDebounce(generation: launchGeneration)
                 await MainActor.run {
-                    self.isLaunching = false
+                    if didEnd {
+                        self.isLaunching = false
+                    }
                     self.showRunError(message: error.localizedDescription)
                 }
             }
@@ -73,14 +77,7 @@ extension Program {
     }
 
     public func runInTerminal() {
-        let wineCmd = generateTerminalCommand().replacingOccurrences(of: "\\", with: "\\\\")
-
-        let script = """
-        tell application "Terminal"
-            activate
-            do script "\(wineCmd)"
-        end tell
-        """
+        let script = generateTerminalCommand().terminalAppleScript
 
         Task.detached(priority: .userInitiated) {
             var error: NSDictionary?

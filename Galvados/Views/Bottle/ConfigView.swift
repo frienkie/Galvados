@@ -28,6 +28,9 @@ enum LoadingState {
 }
 
 struct ConfigView: View {
+    // 静态缓存硬件 DXR 支持检测，避免 SwiftUI 每次重绘重复获取 Metal 默认设备
+    private static let deviceSupportsDXR: Bool = MTLCreateSystemDefaultDevice()?.supportsFamily(.apple9) ?? false
+
     @ObservedObject var bottle: Bottle
     @State private var buildVersion: Int = 0
     @State private var retinaMode: Bool = false
@@ -71,6 +74,7 @@ struct ConfigView: View {
                         .multilineTextAlignment(.trailing)
                         .textFieldStyle(PlainTextFieldStyle())
                         .onSubmit {
+                            guard buildVersion > 0 else { return }
                             buildVersionLoadingState = .modifying
                             Task(priority: .userInitiated) {
                                 do {
@@ -178,13 +182,10 @@ struct ConfigView: View {
                     Text("config.metalTrace")
                     Text("config.metalTrace.info")
                 }
-                if let device = MTLCreateSystemDefaultDevice() {
-                    // Represents the Apple family 9 GPU features that correspond to the Apple A17, M3, and M4 GPUs.
-                    if device.supportsFamily(.apple9) {
-                        Toggle(isOn: $bottle.settings.dxrEnabled) {
-                            Text("config.dxr")
-                            Text("config.dxr.info")
-                        }
+                if Self.deviceSupportsDXR {
+                    Toggle(isOn: $bottle.settings.dxrEnabled) {
+                        Text("config.dxr")
+                        Text("config.dxr.info")
                     }
                 }
                 if bottle.settings.graphicsBackend == .d3dMetal {
@@ -311,18 +312,21 @@ struct ConfigView: View {
         }
         .onChange(of: bottle.settings.windowsVersion) { _, newValue in
             if winVersionLoadingState == .success, newValue != lastSavedWinVersion {
-                lastSavedWinVersion = newValue
+                let previousVersion = lastSavedWinVersion
                 winVersionLoadingState = .loading
                 buildVersionLoadingState = .loading
                 Task(priority: .userInitiated) {
                     do {
                         try await Wine.changeWinVersion(bottle: bottle, win: newValue)
+                        lastSavedWinVersion = newValue
                         winVersionLoadingState = .success
-                        bottle.settings.windowsVersion = newValue
                         loadBuildName()
                     } catch {
                         print(error)
                         winVersionLoadingState = .failed
+                        if let previousVersion {
+                            bottle.settings.windowsVersion = previousVersion
+                        }
                     }
                 }
             }
@@ -439,7 +443,7 @@ struct DPIConfigSheetView: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Button("button.ok") {
-                    dpiConfig = Int(stagedChanges)
+                    dpiConfig = min(480, max(96, Int(stagedChanges.rounded())))
                     presented = false
                 }
                 .keyboardShortcut(.defaultAction)

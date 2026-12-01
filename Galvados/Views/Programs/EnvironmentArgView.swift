@@ -27,19 +27,10 @@ enum Focusable: Hashable {
     case row(id: UUID, section: KeySection)
 }
 
-class Key: Identifiable {
-    static func == (lhs: Key, rhs: Key) -> Bool {
-        return lhs.id == rhs.id
-    }
-
+struct Key: Identifiable, Equatable {
     var id: UUID = UUID()
-    @Published var key: String
-    @Published var value: String
-
-    init(key: String, value: String) {
-        self.key = key
-        self.value = value
-    }
+    var key: String
+    var value: String
 }
 
 struct EnvironmentArgView: View {
@@ -52,23 +43,28 @@ struct EnvironmentArgView: View {
 
     var body: some View {
         Section(isExpanded: $isExpanded) {
-            List(environmentKeys, id: \.id) { key in
-                KeyItem(focus: _focus,
-                        environmentKeys: $environmentKeys,
-                        key: key)
+            List($environmentKeys) { $key in
+                KeyItem(
+                    focus: _focus,
+                    environmentKeys: $environmentKeys,
+                    key: $key,
+                    onSubmitValue: {
+                        advanceFocusAfterValueSubmit(from: key.id)
+                    }
+                )
             }
             .alternatingRowBackgrounds(.enabled)
             .onAppear {
                 let keys = program.settings.environment.map { (key: String, value: String) in
-                    return Key(key: key, value: value)
+                    Key(key: key, value: value)
                 }
                 environmentKeys = keys.sorted(by: { $0.key < $1.key })
             }
+            .onChange(of: environmentKeys) {
+                syncEnvironmentKeys()
+            }
             .onDisappear {
-                program.settings.environment.removeAll()
-                for key in environmentKeys where !key.key.isEmpty {
-                    program.settings.environment[key.key] = key.value
-                }
+                syncEnvironmentKeys()
             }
         } header: {
             HStack {
@@ -84,11 +80,11 @@ struct EnvironmentArgView: View {
         }
         .onChange(of: focus) { oldValue, newValue in
             switch oldValue {
-            case .row(let id, let section):
+            case .row(let id, _):
                 if let key = environmentKeys.first(where: { $0.id == id }) {
                     switch newValue {
                     case .row(let newId, _):
-                        // Remove empty keys
+                        // 切换到其他行时清理空白变量名
                         if key.key.isEmpty && newId != id {
                             environmentKeys.removeAll(where: { $0.id == key.id })
                             focus = nil
@@ -97,31 +93,45 @@ struct EnvironmentArgView: View {
                     case .none: break
                     }
 
-                    // A key with this value already exists, so its invalid
-                    if environmentKeys.contains(where: { $0.key == key.key && $0.id != key.id }) && !movedToIllegalKey {
+                    // 出现重复变量名时将焦点拉回以便修改
+                    if !key.key.isEmpty
+                        && environmentKeys.contains(where: { $0.key == key.key && $0.id != key.id })
+                        && !movedToIllegalKey {
                         movedToIllegalKey = true
                         focus = .row(id: key.id, section: .key)
                         return
                     }
 
                     movedToIllegalKey = false
-
-                    if newValue == nil && section == .value {
-                        // Value has been submitted, move ot next row
-                        if var index = environmentKeys.firstIndex(where: { $0.id == id }) {
-                            index += 1
-                            if index >= environmentKeys.endIndex {
-                                index = 0
-                            }
-
-                            let nextKey = environmentKeys[index]
-                            focus = .row(id: nextKey.id, section: .key)
-                        }
-                    }
                 }
             case .none: break
             }
         }
+        .animation(.default, value: environmentKeys)
+    }
+
+    private func syncEnvironmentKeys() {
+        var updatedEnvironment: [String: String] = [:]
+        for item in environmentKeys where !item.key.isEmpty {
+            // 仅保留首个有效同名键，避免重复条目互相覆盖
+            if updatedEnvironment[item.key] == nil {
+                updatedEnvironment[item.key] = item.value
+            }
+        }
+        if updatedEnvironment != program.settings.environment {
+            program.settings.environment = updatedEnvironment
+        }
+    }
+
+    private func advanceFocusAfterValueSubmit(from id: UUID) {
+        guard var index = environmentKeys.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        index += 1
+        if index >= environmentKeys.endIndex {
+            index = 0
+        }
+        focus = .row(id: environmentKeys[index].id, section: .key)
     }
 
     func createNewKey() {
@@ -139,7 +149,8 @@ struct EnvironmentArgView: View {
 struct KeyItem: View {
     @FocusState var focus: Focusable?
     @Binding var environmentKeys: [Key]
-    @State var key: Key
+    @Binding var key: Key
+    var onSubmitValue: () -> Void
     @State var hovered: Bool = false
 
     var body: some View {
@@ -150,10 +161,13 @@ struct KeyItem: View {
                 .frame(maxHeight: .infinity)
                 .focused($focus, equals: .row(id: key.id, section: .key))
                 .onChange(of: key.key) {
-                    key.key = key.key.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmed = key.key.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed != key.key {
+                        key.key = trimmed
+                    }
                 }
                 .onSubmit {
-                    // Try to move on to value
+                    // 按回车跳转到该行的变量值输入框
                     focus = .row(id: key.id, section: .value)
                 }
             TextField(String(), text: $key.value)
@@ -161,6 +175,9 @@ struct KeyItem: View {
                 .labelsHidden()
                 .frame(maxHeight: .infinity)
                 .focused($focus, equals: .row(id: key.id, section: .value))
+                .onSubmit {
+                    onSubmitValue()
+                }
             Button {
                 environmentKeys.removeAll(where: { $0.id == key.id })
             } label: {

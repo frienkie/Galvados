@@ -78,7 +78,11 @@ public enum WineCJKFontNormalizer {
         let sansURL = wineFontsFolder.appending(path: sansFontFileName)
         let panURL = wineFontsFolder.appending(path: panFontFileName)
 
-        if isRegularFile(markerURL), isRegularFile(sansURL), isRegularFile(panURL) {
+        let hasCurrentMarker = isRegularFile(markerURL)
+        let hasValidSans = hasCurrentMarker && isRegularFile(sansURL)
+        let hasValidPan = hasCurrentMarker && isRegularFile(panURL)
+
+        if hasValidSans && hasValidPan {
             return
         }
 
@@ -89,32 +93,38 @@ public enum WineCJKFontNormalizer {
             }
         }
 
-        for target in [sansURL, panURL] where itemExistsEvenIfBrokenSymlink(target) {
-            try? fileManager.removeItem(at: target)
-        }
+        var builtSans = hasValidSans
+        var builtPan = hasValidPan
 
-        var builtSans = false
-        var builtPan = false
-
-        let hiraginoURL = URL(fileURLWithPath: hiraginoSansGBPath)
-        if fileManager.fileExists(atPath: hiraginoSansGBPath) {
-            do {
-                let sansData = try buildNormalizedSansTTC(from: hiraginoURL)
-                try sansData.write(to: sansURL, options: .atomic)
-                builtSans = true
-            } catch {
-                Logger.wineKit.error("Failed to build \(sansFontFileName): \(error)")
+        if !hasValidSans {
+            if itemExistsEvenIfBrokenSymlink(sansURL) {
+                try? fileManager.removeItem(at: sansURL)
+            }
+            let hiraginoURL = URL(fileURLWithPath: hiraginoSansGBPath)
+            if fileManager.fileExists(atPath: hiraginoSansGBPath) {
+                do {
+                    let sansData = try buildNormalizedSansTTC(from: hiraginoURL)
+                    try sansData.write(to: sansURL, options: .atomic)
+                    builtSans = true
+                } catch {
+                    Logger.wineKit.error("Failed to build \(sansFontFileName): \(error)")
+                }
             }
         }
 
-        let arialURL = URL(fileURLWithPath: arialUnicodePath)
-        if fileManager.fileExists(atPath: arialUnicodePath) {
-            do {
-                let panData = try buildNormalizedPanTTF(from: arialURL)
-                try panData.write(to: panURL, options: .atomic)
-                builtPan = true
-            } catch {
-                Logger.wineKit.error("Failed to build \(panFontFileName): \(error)")
+        if !hasValidPan {
+            if itemExistsEvenIfBrokenSymlink(panURL) {
+                try? fileManager.removeItem(at: panURL)
+            }
+            let arialURL = URL(fileURLWithPath: arialUnicodePath)
+            if fileManager.fileExists(atPath: arialUnicodePath) {
+                do {
+                    let panData = try buildNormalizedPanTTF(from: arialURL)
+                    try panData.write(to: panURL, options: .atomic)
+                    builtPan = true
+                } catch {
+                    Logger.wineKit.error("Failed to build \(panFontFileName): \(error)")
+                }
             }
         }
 

@@ -37,17 +37,21 @@ public enum WineLegacyGraphicsCompatibility {
         if names.contains("dgvoodoo.conf") || names.contains("dgvoodoo2.conf") {
             result.insert(.dgVoodoo2)
         }
-        if dxWrapperModule(in: names) != nil {
+        if !dxWrapperModules(in: names).isEmpty {
             result.insert(.dxWrapper)
         }
         return result
     }
 
-    private static func dxWrapperModule(in names: Set<String>) -> String? {
-        guard names.contains("dxwrapper.dll"), names.contains("dxwrapper.ini") else { return nil }
-        // DxWrapper recommends one stub. If both exist, do not guess which belongs to it.
-        let modules = ["d3d8", "d3d9"].filter { names.contains($0 + ".dll") }
-        return modules.count == 1 ? modules.first : nil
+    private static func dxWrapperModules(in names: Set<String>) -> [String] {
+        guard names.contains("dxwrapper.dll"),
+              names.contains("dxwrapper.ini"),
+              !names.contains("dgvoodoo.conf"),
+              !names.contains("dgvoodoo2.conf") else {
+            return []
+        }
+        // 同时支持单 stub 与 d3d8 + d3d9 双 stub 的 DxWrapper 安装
+        return ["d3d8", "d3d9"].filter { names.contains($0 + ".dll") }
     }
 
     /// Selects only the DLLs belonging to the detected wrappers and available alongside the game.
@@ -62,8 +66,8 @@ public enum WineLegacyGraphicsCompatibility {
         if wrappers.contains(.dgVoodoo2) {
             candidates.formUnion(["ddraw", "d3d8", "d3d9"])
         }
-        if wrappers.contains(.dxWrapper), let module = dxWrapperModule(in: names) {
-            candidates.insert(module)
+        if wrappers.contains(.dxWrapper) {
+            candidates.formUnion(dxWrapperModules(in: names))
         }
         return candidates.filter { names.contains($0 + ".dll") }.sorted()
     }

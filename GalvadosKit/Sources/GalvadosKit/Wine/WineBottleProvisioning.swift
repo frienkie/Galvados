@@ -60,6 +60,7 @@ public enum WineBottleProvisioning {
     }
 
     private static let cache = OSAllocatedUnfairLock(initialState: CacheState())
+    private static let runtimeFontsLock = NSLock()
 
     /// Clears in-memory provisioning caches (for example after reinstalling WhiskyWine).
     public static func resetCaches() {
@@ -116,6 +117,14 @@ public enum WineBottleProvisioning {
         wineFontsFolder: URL = WineBottleProvisioning.defaultRuntimeFontsFolder
     ) {
         let folderKey = wineFontsFolder.standardizedFileURL.path(percentEncoded: false)
+        if cache.withLock({ $0.runtimeFontsFolders.contains(folderKey) }) {
+            return
+        }
+
+        // 用互斥锁串行化运行时字体标准化与符号链接创建，避免并发执行期间损坏字体文件
+        runtimeFontsLock.lock()
+        defer { runtimeFontsLock.unlock() }
+
         if cache.withLock({ $0.runtimeFontsFolders.contains(folderKey) }) {
             return
         }
@@ -343,7 +352,7 @@ public enum WineBottleProvisioning {
     /// Inspects the executable's folder name, sibling files, and `.ini` metadata
     /// to distinguish Simplified Chinese (`zh_CN.UTF-8`), Traditional Chinese
     /// (`zh_TW.UTF-8`), and Japanese (`ja_JP.UTF-8`) programs automatically.
-    private static func detectExecutableLocale(for executableURL: URL) -> String? {
+    static func detectExecutableLocale(for executableURL: URL) -> String? {
         let cacheKey = executableURL.standardizedFileURL.path(percentEncoded: false)
         if let cached = cache.withLock({ $0.localeCache[cacheKey] }) {
             return cached
@@ -357,6 +366,13 @@ public enum WineBottleProvisioning {
         let folderURL = executableURL.deletingLastPathComponent()
         let pathSample = executableURL.path(percentEncoded: false)
         let folderName = folderURL.lastPathComponent
+        let siblingNames = (try? FileManager.default.contentsOfDirectory(atPath: folderURL.path(percentEncoded: false)))
+            ?? []
+
+        // 日区原版引擎配合汉化 Hook 补丁（LE / hook.ini / UIF）时，需优先使用日区 CP932 避免补丁触发 LE 自重启死循环
+        if requiresJapaneseLocaleForPatch(in: folderURL, siblingNames: siblingNames) {
+            return Locales.japanese.localeIdentifier
+        }
 
         let tokens = Set(
             (folderName + " " + executableURL.deletingPathExtension().lastPathComponent)
@@ -376,8 +392,6 @@ public enum WineBottleProvisioning {
             return Locales.japanese.localeIdentifier
         }
 
-        let siblingNames = (try? FileManager.default.contentsOfDirectory(atPath: folderURL.path(percentEncoded: false)))
-            ?? []
         let combinedNames = pathSample + " " + siblingNames.joined(separator: " ")
 
         if containsJapaneseKana(combinedNames) {
@@ -403,6 +417,137 @@ public enum WineBottleProvisioning {
         }
 
         return nil
+    }
+
+    private struct UIFConfig: Decodable {
+        struct ToggleSection: Decodable {
+            let enable: Bool?
+        }
+
+        struct SpoofSection: Decodable {
+            let enable: Bool?
+            let spoofCharset: Int?
+            let overrideCharset: Int?
+
+            private enum CodingKeys: String, CodingKey {
+                case enable
+                case spoofCharset = "spoof_charset"
+                case overrideCharset = "override_charset"
+            }
+        }
+
+        struct FontManagerSection: Decodable {
+            let spoofEnumeration: SpoofSection?
+            let spoofCreation: SpoofSection?
+
+            private enum CodingKeys: String, CodingKey {
+                case spoofEnumeration = "spoof_enumeration"
+                case spoofCreation = "spoof_creation"
+            }
+        }
+
+        let injector: ToggleSection?
+        let tunnelDecoder: ToggleSection?
+        let fontManager: FontManagerSection?
+
+        private enum CodingKeys: String, CodingKey {
+            case injector
+            case tunnelDecoder = "tunnel_decoder"
+            case fontManager = "font_manager"
+        }
+    }
+
+    private static func requiresJapaneseLocaleForPatch(in folderURL: URL, siblingNames: [String]) -> Bool {
+        let byLowercase = Dictionary(
+            siblingNames.map { ($0.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        if let leName = byLowercase["localeemulator.dll"] ?? byLowercase["loaderdll.dll"],
+           isRegularFile(folderURL.appending(path: leName)) {
+            return true
+        }
+
+        if let hookName = byLowercase["hook.ini"] {
+            let hookURL = folderURL.appending(path: hookName)
+            if isRegularFile(hookURL),
+               let hookData = try? Data(contentsOf: hookURL),
+               hookIniRequiresJapaneseLocale(hookData) {
+                return true
+            }
+        }
+
+        if let uifName = byLowercase["uif_config.json"] {
+            let uifURL = folderURL.appending(path: uifName)
+            if isRegularFile(uifURL),
+               let uifData = try? Data(contentsOf: uifURL),
+               uifConfigRequiresJapaneseLocale(uifData) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private static func hookIniRequiresJapaneseLocale(_ data: Data) -> Bool {
+        let cfGB18030 = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        )
+        let candidateEncodings: [String.Encoding] = [
+            .utf8,
+            String.Encoding(rawValue: cfGB18030),
+            .shiftJIS,
+            .isoLatin1
+        ]
+        guard let content = candidateEncodings.lazy.compactMap({ String(data: data, encoding: $0) }).first else {
+            return false
+        }
+
+        for rawLine in content.split(whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !trimmed.hasPrefix("#"),
+                  !trimmed.hasPrefix(";"),
+                  !trimmed.hasPrefix("[") else {
+                continue
+            }
+            let parts = trimmed.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { continue }
+            let key = parts[0].trimmingCharacters(in: .whitespaces).uppercased()
+            let value = parts[1].trimmingCharacters(in: .whitespaces).lowercased()
+
+            if key == "LE" && (value == "1" || value == "true") {
+                return true
+            }
+            if key == "READCP" && value == "932" {
+                return true
+            }
+            if key == "CHARSET" && value == "128" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func uifConfigRequiresJapaneseLocale(_ data: Data) -> Bool {
+        guard let config = try? JSONDecoder().decode(UIFConfig.self, from: data),
+              config.injector?.enable == true else {
+            return false
+        }
+        if config.tunnelDecoder?.enable == true {
+            return true
+        }
+        if let enumSection = config.fontManager?.spoofEnumeration,
+           enumSection.enable == true,
+           (enumSection.spoofCharset ?? enumSection.overrideCharset) == 128 {
+            return true
+        }
+        if let createSection = config.fontManager?.spoofCreation,
+           createSection.enable == true,
+           (createSection.spoofCharset ?? createSection.overrideCharset) == 128 {
+            return true
+        }
+        return false
     }
 
     private static func containsJapaneseKana(_ text: String) -> Bool {

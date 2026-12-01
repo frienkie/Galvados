@@ -26,12 +26,4 @@ public enum ResourceType: UInt32, CaseIterable, Hashable, Equatable {
     // We only care about icon and version info
     case icon = 3
     case version = 16
-
-    public init?(rawValue: UInt32?) {
-        if let rawValue, let value = ResourceType(rawValue: rawValue) {
-            self = value
-        } else {
-            self = .unknown
-        }
-    }
 }

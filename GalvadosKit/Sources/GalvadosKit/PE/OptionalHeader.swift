@@ -52,15 +52,15 @@ extension PEFile {
         public let checkSum: UInt32
         public let subsystem: UInt16
         public let dllCharacteristics: UInt16
-        public let sizeOfStackReserve: UInt32
-        public let sizeOfStackCommit: UInt32
-        public let sizeOfHeapReserve: UInt32
-        public let sizeOfHeapCommit: UInt32
+        public let sizeOfStackReserve: UInt64
+        public let sizeOfStackCommit: UInt64
+        public let sizeOfHeapReserve: UInt64
+        public let sizeOfHeapCommit: UInt64
         public let loaderFlags: UInt32
         public let numberOfRvaAndSizes: UInt32
 
         // swiftlint:disable:next function_body_length
-        init?(handle: FileHandle, offset: UInt64) {
+        init(handle: FileHandle, offset: UInt64) {
             var offset = offset
             let rawMagic = handle.extract(UInt16.self, offset: offset) ?? 0
             let magic = Magic(rawValue: rawMagic) ?? .unknown
@@ -128,14 +128,26 @@ extension PEFile {
             offset += 2
             self.dllCharacteristics = handle.extract(UInt16.self, offset: offset) ?? 0
             offset += 2
-            self.sizeOfStackReserve = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.sizeOfStackCommit = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.sizeOfHeapReserve = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.sizeOfHeapCommit = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
+            if magic == .pe32Plus {
+                // PE32+ 规范中栈和堆预留/提交字段均为 8 字节
+                self.sizeOfStackReserve = handle.extract(UInt64.self, offset: offset) ?? 0
+                offset += 8
+                self.sizeOfStackCommit = handle.extract(UInt64.self, offset: offset) ?? 0
+                offset += 8
+                self.sizeOfHeapReserve = handle.extract(UInt64.self, offset: offset) ?? 0
+                offset += 8
+                self.sizeOfHeapCommit = handle.extract(UInt64.self, offset: offset) ?? 0
+                offset += 8
+            } else {
+                self.sizeOfStackReserve = UInt64(handle.extract(UInt32.self, offset: offset) ?? 0)
+                offset += 4
+                self.sizeOfStackCommit = UInt64(handle.extract(UInt32.self, offset: offset) ?? 0)
+                offset += 4
+                self.sizeOfHeapReserve = UInt64(handle.extract(UInt32.self, offset: offset) ?? 0)
+                offset += 4
+                self.sizeOfHeapCommit = UInt64(handle.extract(UInt32.self, offset: offset) ?? 0)
+                offset += 4
+            }
             self.loaderFlags = handle.extract(UInt32.self, offset: offset) ?? 0
             offset += 4
             self.numberOfRvaAndSizes = handle.extract(UInt32.self, offset: offset) ?? 0

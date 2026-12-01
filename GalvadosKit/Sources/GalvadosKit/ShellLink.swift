@@ -21,6 +21,7 @@ import AppKit
 
 public struct ShellLinkHeader {
     public static func getProgram(url: URL, handle: FileHandle, bottle: Bottle) -> Program? {
+        defer { try? handle.close() }
         var offset: UInt64 = 0
         let headerSize = handle.extract(UInt32.self) ?? 0
         // Move past headerSize and linkCLSID
@@ -54,7 +55,6 @@ public struct LinkFlags: OptionSet, Hashable, Sendable {
 
     static let hasLinkTargetIDList = LinkFlags(rawValue: 1 << 0)
     static let hasLinkInfo = LinkFlags(rawValue: 1 << 1)
-    static let hasIconLocation = LinkFlags(rawValue: 1 << 6)
 }
 
 public struct LinkInfo: Hashable {
@@ -101,23 +101,36 @@ public struct LinkInfo: Hashable {
     func getProgram(handle: FileHandle, offset: UInt64, bottle: Bottle, unicode: Bool) -> Program? {
         do {
             try handle.seek(toOffset: offset)
-            if let pathData = try handle.readToEnd() {
-                if let nullRange = pathData.firstIndex(of: 0) {
-                    let encoding: String.Encoding = unicode ? .utf16 : .windowsCP1254
-                    if var string = String(data: pathData[..<nullRange], encoding: encoding) {
-                        // UNIX-ify the path
-                        string.replace("\\", with: "/")
-                        string.replace("C:", with: "\(bottle.url.path)/drive_c")
-                        let url = URL(filePath: string)
-                        return Program(url: url, bottle: bottle)
+            guard let pathData = try handle.readToEnd(), !pathData.isEmpty else { return nil }
+            let rawString: String?
+            if unicode {
+                // UTF-16LE 以双字节 0x0000 结尾，不能按单字节 0x00 截断
+                var endIndex = pathData.startIndex
+                while endIndex + 1 < pathData.endIndex {
+                    if pathData[endIndex] == 0 && pathData[endIndex + 1] == 0 {
+                        break
                     }
+                    endIndex += 2
                 }
+                rawString = String(data: pathData[pathData.startIndex..<endIndex], encoding: .utf16LittleEndian)
+            } else {
+                let endIndex = pathData.firstIndex(of: 0) ?? pathData.endIndex
+                let slice = pathData[pathData.startIndex..<endIndex]
+                rawString = String(data: slice, encoding: .windowsCP1252) ?? String(data: slice, encoding: .utf8)
             }
+            guard var string = rawString, !string.isEmpty else { return nil }
+            string.replace("\\", with: "/")
+            if string.prefix(2).caseInsensitiveCompare("C:") == .orderedSame {
+                let driveC = bottle.url.appending(path: "drive_c", directoryHint: .isDirectory)
+                    .path(percentEncoded: false)
+                let cleanDriveC = driveC.hasSuffix("/") ? String(driveC.dropLast()) : driveC
+                string = cleanDriveC + String(string.dropFirst(2))
+            }
+            let url = URL(filePath: string)
+            return Program(url: url, bottle: bottle)
         } catch {
             return nil
         }
-
-        return nil
     }
 }
 
@@ -129,5 +142,4 @@ public struct LinkInfoFlags: OptionSet, Hashable, Sendable {
     }
 
     static let volumeIDAndLocalBasePath = LinkInfoFlags(rawValue: 1 << 0)
-    static let commonNetworkRelativeLinkAndPathSuffix = LinkInfoFlags(rawValue: 1 << 1)
 }

@@ -16,6 +16,7 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import CryptoKit
 import Foundation
 import os
 import SwiftUI
@@ -33,7 +34,10 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
     }
 
     @Published public var settings: ProgramSettings {
-        didSet { saveSettings() }
+        didSet {
+            guard settings != oldValue else { return }
+            saveSettings()
+        }
     }
 
     @Published public var enhancedCompatibilityMode: Bool {
@@ -76,11 +80,14 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
 
     @Published public var pinned: Bool {
         didSet {
+            guard pinned != oldValue else { return }
             if pinned {
-                bottle.settings.pins.append(PinnedProgram(
-                    name: name.replacingOccurrences(of: ".exe", with: ""),
-                    url: url
-                ))
+                if !bottle.settings.pins.contains(where: { $0.url == url }) {
+                    bottle.settings.pins.append(PinnedProgram(
+                        name: name.replacingOccurrences(of: ".exe", with: ""),
+                        url: url
+                    ))
+                }
             } else {
                 bottle.settings.pins.removeAll(where: { $0.url == url })
             }
@@ -95,11 +102,15 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
     )
 
     public var peFile: PEFile? {
-        cachedPEFile.withLock { cached in
-            if let loaded = cached {
-                return loaded
+        if let cached = cachedPEFile.withLock({ $0 }) {
+            return cached
+        }
+        // 在锁外执行 PE 文件磁盘解析，避免阻塞其他读取 cachedPEFile 的线程
+        let loaded = try? PEFile(url: url)
+        return cachedPEFile.withLock { cached in
+            if let existing = cached {
+                return existing
             }
-            let loaded = try? PEFile(url: url)
             cached = .some(loaded)
             return loaded
         }
@@ -117,15 +128,28 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         self.installGraphicsWrappers = compatibility.installGraphicsWrappers ?? false
         self.installedGraphicsWrapperFiles = compatibility.installedGraphicsWrapperFiles ?? [:]
 
-        // Warning: This will break if two programs share the same name such as "Launch.exe"
-        // Best to add some sort of UUID in the path or file
+        // 按标准化完整路径哈希命名配置文件，防止不同目录同名 exe 相互覆盖，同时保留旧版文件名读取回退
         let settingsFolder = bottle.url.appending(path: "Program Settings")
-        let settingsUrl = settingsFolder.appending(path: name).appendingPathExtension("plist")
+        let normalizedPath = url.standardizedFileURL.path(percentEncoded: false)
+        let pathIdentifier = SHA256.hash(data: Data(normalizedPath.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let settingsUrl = settingsFolder.appending(path: pathIdentifier).appendingPathExtension("plist")
+        let legacySettingsUrl = settingsFolder.appending(path: name).appendingPathExtension("plist")
         self.settingsURL = settingsUrl
 
+        let sourceURL: URL?
         if FileManager.default.fileExists(atPath: settingsUrl.path(percentEncoded: false)) {
+            sourceURL = settingsUrl
+        } else if FileManager.default.fileExists(atPath: legacySettingsUrl.path(percentEncoded: false)) {
+            sourceURL = legacySettingsUrl
+        } else {
+            sourceURL = nil
+        }
+
+        if let sourceURL {
             do {
-                self.settings = try ProgramSettings.decode(from: settingsUrl)
+                self.settings = try ProgramSettings.decode(from: sourceURL)
             } catch {
                 Logger.wineKit.error("Failed to load settings for `\(name)`: \(error)")
                 self.settings = ProgramSettings()
@@ -144,10 +168,12 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         }
     }
 
-    func endLaunchDebounce(generation: UInt64) {
+    @discardableResult
+    func endLaunchDebounce(generation: UInt64) -> Bool {
         launchDebounce.withLock { state in
-            guard state.generation == generation else { return }
+            guard state.generation == generation else { return false }
             state.active = false
+            return true
         }
     }
 

@@ -79,7 +79,7 @@ public enum Locales: String, Codable, CaseIterable, Equatable, Sendable {
     }
 }
 
-public struct ProgramSettings: Codable {
+public struct ProgramSettings: Codable, Equatable {
     public var locale: Locales = .auto
     public var environment: [String: String] = [:]
     public var arguments: String = ""
@@ -99,7 +99,7 @@ public struct ProgramSettings: Codable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .xml
         let data = try encoder.encode(self)
-        try data.write(to: settingsURL)
+        try data.write(to: settingsURL, options: .atomic)
     }
 }
 

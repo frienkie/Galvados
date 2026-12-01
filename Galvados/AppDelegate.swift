@@ -22,6 +22,8 @@ import GalvadosKit
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     @AppStorage("hasShownMoveToApplicationsAlert") private var hasShownMoveToApplicationsAlert = false
+    var openMainWindow: (() -> Void)?
+    var hasDeletedOldLogs = false
 
     func application(_ application: NSApplication, open urls: [URL]) {
         // Test if automatic window tabbing is enabled
@@ -30,6 +32,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             // Reopen the file after Whisky has been opened
             // so that the `onOpenURL` handler is actually called
             NSWorkspace.shared.open(url)
+        }
+        let hasVisibleMainWindow = application.windows.contains {
+            $0.isVisible && $0.identifier?.rawValue.contains(GalvadosApp.mainWindowID) == true
+        }
+        if !hasVisibleMainWindow {
+            openMainWindow?()
+            application.activate(ignoringOtherApps: true)
         }
     }
 
@@ -44,14 +53,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if UserDefaults.standard.bool(forKey: "killOnTerminate") {
-            GalvadosApp.killBottles()
-        } else {
-            Wine.shutdownIdlePrewarmedServers()
-        }
+        // 退出 Galvados 时无条件同步终止所有容器与运行时残留的 Wine 进程
+        Wine.terminateAllSynchronously(bottles: BottleVM.shared.bottles)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // 点击窗口红叉后保留应用在 Dock 栏，仅右键 Dock 退出或 Command+Q 才真正终止
+        return false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            if let miniaturized = sender.windows.first(where: {
+                $0.isMiniaturized && $0.identifier?.rawValue.contains(GalvadosApp.mainWindowID) == true
+            }) {
+                miniaturized.deminiaturize(nil)
+                miniaturized.makeKeyAndOrderFront(nil)
+                sender.activate(ignoringOtherApps: true)
+                return false
+            }
+            if let openMainWindow {
+                openMainWindow()
+                sender.activate(ignoringOtherApps: true)
+                return false
+            }
+        }
         return true
     }
 

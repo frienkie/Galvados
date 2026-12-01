@@ -35,7 +35,7 @@ struct BottleCreationView: View {
             Form {
                 TextField("create.name", text: $newBottleName)
                     .onChange(of: newBottleName) { _, name in
-                        nameValid = !name.isEmpty
+                        nameValid = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     }
 
                 Picker("create.win", selection: $newBottleVersion) {
@@ -88,7 +88,9 @@ struct BottleCreationView: View {
     }
 
     func submit() {
-        newlyCreatedBottleURL = BottleVM.shared.createNewBottle(bottleName: newBottleName,
+        let trimmedName = newBottleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return }
+        newlyCreatedBottleURL = BottleVM.shared.createNewBottle(bottleName: trimmedName,
                                                                 winVersion: newBottleVersion,
                                                                 bottleURL: newBottleURL)
         dismiss()

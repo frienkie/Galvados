@@ -54,4 +54,22 @@ struct ProgramCompatibilitySettingsTests {
         #expect(reloaded.installGraphicsWrappers == true)
         #expect(reloaded.installedGraphicsWrapperFiles == nil)
     }
+
+    @Test func decodesMinimalLegacyCompatibilityPlist() throws {
+        let legacyPlist = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>isEnabled</key>
+            <true/>
+        </dict>
+        </plist>
+        """.utf8)
+        let decoded = try PropertyListDecoder().decode(ProgramCompatibilitySettings.self, from: legacyPlist)
+        #expect(decoded.isEnabled)
+        #expect(decoded.emulateModeset == nil)
+        #expect(decoded.installGraphicsWrappers == false)
+        #expect(decoded.installedGraphicsWrapperFiles == nil)
+    }
 }

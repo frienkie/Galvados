@@ -262,12 +262,16 @@ struct PinView: View {
 
     private func loadExecutableIconIfNeeded() async {
         guard bottle.localCoverURL(for: currentPin) == nil,
-              metadata?.coverURL == nil,
-              let peFile = entry.program.peFile else {
+              metadata?.coverURL == nil else {
             return
         }
-        let task = Task.detached {
-            guard let image = peFile.bestIcon(), image.isValid else { return nil as Image? }
+        let targetProgram = entry.program
+        let task = Task.detached(priority: .utility) {
+            guard let peFile = targetProgram.peFile,
+                  let image = peFile.bestIcon(),
+                  image.isValid else {
+                return nil as Image?
+            }
             return Image(nsImage: image)
         }
         self.peIcon = await task.value

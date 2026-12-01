@@ -6,7 +6,10 @@ struct SharedSaveFiles {
     private let fm = FileManager.default
     let recovery: URL
 
-    static func path(_ url: URL) -> String { url.path(percentEncoded: false) }
+    static func path(_ url: URL) -> String {
+        let raw = url.path(percentEncoded: false)
+        return raw.count > 1 && raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+    }
 
     static func kind(_ url: URL) throws -> Kind? {
         var metadata = stat()
@@ -42,7 +45,8 @@ struct SharedSaveFiles {
 
     func linkTarget(_ link: URL) throws -> URL {
         let value = try fm.destinationOfSymbolicLink(atPath: Self.path(link))
-        return URL(fileURLWithPath: value, relativeTo: link.deletingLastPathComponent()).standardizedFileURL
+        let resolved = URL(fileURLWithPath: value, relativeTo: link.deletingLastPathComponent()).standardizedFileURL
+        return URL(filePath: Self.path(resolved), directoryHint: .notDirectory)
     }
 
     func children(_ parent: URL) throws -> [String: URL] {

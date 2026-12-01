@@ -3,7 +3,6 @@ import Foundation
 extension PEFile {
     struct StaticImports {
         var dllNames = Set<String>()
-        var hasGDIDrawing = false
     }
 
     /// Reads the static import table only. Dynamically loaded DLLs cannot be inferred from it.
@@ -18,7 +17,7 @@ extension PEFile {
         case .pe32Plus: layout = (112, 8)
         default: throw PEError.invalidPEFile
         }
-        let (directoryStart, thunkWidth) = layout
+        let directoryStart = layout.directoryStart
         guard header.numberOfRvaAndSizes > 1 else { return StaticImports() }
         guard UInt64(coffFileHeader.sizeOfOptionalHeader) >= directoryStart + 16,
               let peOffset = handle.extract(UInt32.self, offset: 0x3c) else { throw PEError.invalidPEFile }
@@ -28,56 +27,31 @@ extension PEFile {
         if rva == 0 && size == 0 { return StaticImports() }
 
         guard rva != 0, size >= 20, let table = importFileRange(at: rva) else { throw PEError.invalidPEFile }
-        let count = UInt64(size) / 20
-        guard count <= 512, count <= table.length / 20 else { throw PEError.invalidPEFile }
+        let rawCount = UInt64(size) / 20
+        let availableCount = table.length / 20
+        guard rawCount > 0, availableCount > 0 else { throw PEError.invalidPEFile }
+        // 某些旧版链接器（如 Delphi/Borland）会把整段 .idata 节长度填入导入表 Size，不能直接拒绝大 Size
+        let maxDescriptors = min(rawCount, availableCount, 512)
         var imports = StaticImports()
-        for index in 0..<count {
+        for index in 0..<maxDescriptors {
             try handle.seek(toOffset: table.offset + index * 20)
             guard let descriptor = try handle.read(upToCount: 20), descriptor.count == 20 else {
                 throw PEError.invalidPEFile
             }
             if descriptor.allSatisfy({ $0 == 0 }) { return imports }
-            let (lookupRVA, timestamp, nameRVA, addressRVA) = descriptor.withUnsafeBytes { bytes in
-                (UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 0, as: UInt32.self)),
-                 UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self)),
-                 UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 12, as: UInt32.self)),
-                 UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 16, as: UInt32.self)))
+            let nameRVA = descriptor.withUnsafeBytes { bytes in
+                UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 12, as: UInt32.self))
             }
             guard let dll = try importName(at: nameRVA, skipping: 0, from: handle)?.lowercased() else {
                 throw PEError.invalidPEFile
             }
             imports.dllNames.insert(dll)
-            if dll == "gdi32.dll", !imports.hasGDIDrawing, lookupRVA != 0 || timestamp == 0 {
-                imports.hasGDIDrawing = (try? hasDrawingImport(
-                    at: lookupRVA == 0 ? addressRVA : lookupRVA, width: thunkWidth, from: handle
-                )) ?? false
-            }
+        }
+        // 部分链接器仅统计非空描述符字节数而未计入末尾全零项，正常读满声明数量时视为有效结束
+        if rawCount <= 512 && rawCount <= availableCount {
+            return imports
         }
         throw PEError.invalidPEFile
-    }
-
-    private func hasDrawingImport(at rva: UInt32, width: UInt64, from handle: FileHandle) throws -> Bool {
-        guard let table = importFileRange(at: rva) else { return false }
-        let drawing: Set<String> = ["BitBlt", "StretchBlt", "StretchDIBits", "SetDIBitsToDevice", "PatBlt"]
-        let ordinalFlag: UInt64 = 1 << (width * 8 - 1)
-        var match = false
-        guard table.length / width <= 4_096 else { return false }
-        for index in 0..<(table.length / width) {
-            let offset = table.offset + index * width
-            let thunk: UInt64? = if width == 4 {
-                handle.extract(UInt32.self, offset: offset).map { UInt64(UInt32(littleEndian: $0)) }
-            } else {
-                handle.extract(UInt64.self, offset: offset).map { UInt64(littleEndian: $0) }
-            }
-            guard let thunk else { return false }
-            if thunk == 0 { return match }
-            if thunk & ordinalFlag != 0 { continue }
-            // Import-by-name entries start with a two-byte hint. A bound address is not an RVA.
-            guard let nameRVA = UInt32(exactly: thunk),
-                  let name = try importName(at: nameRVA, skipping: 2, from: handle) else { return false }
-            if drawing.contains(name) { match = true }
-        }
-        return false
     }
 
     private func importName(at rva: UInt32, skipping prefix: UInt64, from handle: FileHandle) throws -> String? {
@@ -92,7 +66,8 @@ extension PEFile {
         guard rva != 0 else { return nil }
         for section in sections where rva >= section.virtualAddress {
             let delta = rva - section.virtualAddress
-            if delta < section.sizeOfRawData {
+            let span = max(section.virtualSize, section.sizeOfRawData)
+            if delta < span, delta < section.sizeOfRawData {
                 return (UInt64(section.pointerToRawData) + UInt64(delta), UInt64(section.sizeOfRawData - delta))
             }
         }

@@ -22,7 +22,6 @@ import os.log
 
 /// 游戏元数据来源枚举
 public enum MetadataSource: String, Codable, CaseIterable, Hashable, Sendable {
-    case mixed
     case steam
     case bgm
     case vndb
@@ -34,8 +33,6 @@ public enum MetadataSource: String, Codable, CaseIterable, Hashable, Sendable {
     /// 数据源展示名称
     public var displayName: String {
         switch self {
-        case .mixed:
-            return "Mixed"
         case .steam:
             return "Steam"
         case .bgm:
@@ -74,7 +71,7 @@ public enum MetadataSource: String, Codable, CaseIterable, Hashable, Sendable {
             let upper = trimmed.uppercased()
             let section = upper.hasPrefix("VJ") ? "pro" : "maniax"
             return URL(string: "https://www.dlsite.com/\(section)/work/=/product_id/\(upper).html")
-        case .mixed, .custom:
+        case .custom:
             return nil
         }
     }
@@ -136,7 +133,8 @@ public struct GameMetadata: Codable, Hashable, Equatable, Sendable {
         self.tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
         self.coverURL = try container.decodeIfPresent(String.self, forKey: .coverURL)
         self.localCoverFileName = try container.decodeIfPresent(String.self, forKey: .localCoverFileName)
-        self.source = try container.decodeIfPresent(MetadataSource.self, forKey: .source) ?? .custom
+        let rawSource = try container.decodeIfPresent(String.self, forKey: .source)
+        self.source = rawSource.flatMap(MetadataSource.init(rawValue:)) ?? .custom
         self.externalId = try container.decodeIfPresent(String.self, forKey: .externalId)
     }
 }
@@ -433,10 +431,13 @@ public struct BottleSettings: Codable, Equatable {
 
     @discardableResult
     public static func decode(from metadataURL: URL) throws -> BottleSettings {
-        guard FileManager.default.fileExists(atPath: metadataURL.path(percentEncoded: false)) else {
-            let decoder = PropertyListDecoder()
-            let settings = try decoder.decode(BottleSettings.self, from: Data(contentsOf: metadataURL))
-            try settings.encode(to: metadataURL)
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: metadataURL.path(percentEncoded: false)) else {
+            let settings = BottleSettings()
+            let parentDir = metadataURL.deletingLastPathComponent()
+            if fileManager.fileExists(atPath: parentDir.path(percentEncoded: false)) {
+                try settings.encode(to: metadataURL)
+            }
             return settings
         }
 
@@ -472,7 +473,7 @@ public struct BottleSettings: Codable, Equatable {
         return settings
     }
 
-    func encode(to metadataUrl: URL) throws {
+    public func encode(to metadataUrl: URL) throws {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .xml
         let data = try encoder.encode(self)

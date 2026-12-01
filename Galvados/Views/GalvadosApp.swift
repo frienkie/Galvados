@@ -17,49 +17,20 @@
 //
 
 import SwiftUI
-import Sparkle
 import GalvadosKit
 
 @main
 struct GalvadosApp: App {
-    @State var showSetup: Bool = false
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @Environment(\.openURL) var openURL
-    private let updaterController: SPUStandardUpdaterController
+    static let mainWindowID = "main"
+    @MainActor static var hasRunStartupChecks = false
 
-    init() {
-        updaterController = SPUStandardUpdaterController(startingUpdater: false,
-                                                         updaterDelegate: nil,
-                                                         userDriverDelegate: nil)
-    }
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        WindowGroup {
-            ContentView(showSetup: $showSetup)
-                .frame(minWidth: ViewWidth.large, minHeight: 316)
-                .environmentObject(BottleVM.shared)
-                .onAppear {
-                    NSWindow.allowsAutomaticWindowTabbing = false
-
-                    Task.detached {
-                        await GalvadosApp.deleteOldLogs()
-                    }
-                }
+        Window(Text(verbatim: "Galvados"), id: Self.mainWindowID) {
+            MainWindowHost(appDelegate: appDelegate)
         }
-        // Don't ask me how this works, it just does
-        .handlesExternalEvents(matching: ["{same path of URL?}"])
         .commands {
-            CommandGroup(before: .systemServices) {
-                Divider()
-                Button("open.setup") {
-                    showSetup = true
-                }
-                Button("install.cli") {
-                    Task {
-                        await GalvadosCmd.install()
-                    }
-                }
-            }
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .newItem) {
                 Button("open.bottle") {
@@ -71,8 +42,14 @@ struct GalvadosApp: App {
                     panel.begin { result in
                         if result == .OK {
                             if let url = panel.urls.first {
-                                BottleVM.shared.bottlesList.paths.append(url)
-                                BottleVM.shared.loadBottles()
+                                let standardized = url.standardizedFileURL
+                                let metadataURL = standardized
+                                    .appending(path: "Metadata")
+                                    .appendingPathExtension("plist")
+                                if FileManager.default.fileExists(atPath: metadataURL.path(percentEncoded: false)) {
+                                    _ = BottleVM.shared.bottlesList.registerBottlePath(standardized)
+                                    BottleVM.shared.loadBottles()
+                                }
                             }
                         }
                     }
@@ -89,8 +66,11 @@ struct GalvadosApp: App {
                 }
                 .keyboardShortcut("K", modifiers: [.command, .shift])
                 Button("wine.clearShaderCaches") {
-                    GalvadosApp.killBottles() // Better not make things more complicated for ourselves
-                    GalvadosApp.wipeShaderCaches()
+                    let bottles = BottleVM.shared.bottles
+                    Task.detached(priority: .utility) {
+                        await Wine.terminateAll(bottles: bottles)
+                        GalvadosApp.wipeShaderCaches()
+                    }
                 }
             }
         }
@@ -110,13 +90,11 @@ struct GalvadosApp: App {
         }
     }
 
+    @MainActor
     static func killBottles() {
-        for bottle in BottleVM.shared.bottles {
-            do {
-                try Wine.killBottle(bottle: bottle)
-            } catch {
-                print("Failed to kill bottle: \(error)")
-            }
+        let bottles = BottleVM.shared.bottles
+        Task.detached(priority: .userInitiated) {
+            await Wine.terminateAll(bottles: bottles)
         }
     }
 
@@ -124,7 +102,7 @@ struct GalvadosApp: App {
         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: Wine.logsFolder.path)
     }
 
-    static func deleteOldLogs() {
+    nonisolated static func deleteOldLogs() {
         let pastDate = Date().addingTimeInterval(-7 * 24 * 60 * 60)
 
         guard let urls = try? FileManager.default.contentsOfDirectory(
@@ -156,7 +134,7 @@ struct GalvadosApp: App {
         }
     }
 
-    static func wipeShaderCaches() {
+    nonisolated static func wipeShaderCaches() {
         let getconf = Process()
         getconf.executableURL = URL(fileURLWithPath: "/usr/bin/getconf")
         getconf.arguments = ["DARWIN_USER_CACHE_DIR"]
@@ -183,5 +161,28 @@ struct GalvadosApp: App {
         } catch {
             return
         }
+    }
+}
+
+private struct MainWindowHost: View {
+    @Environment(\.openWindow) private var openWindow
+    let appDelegate: AppDelegate
+
+    var body: some View {
+        ContentView()
+            .frame(minWidth: ViewWidth.large, minHeight: 316)
+            .environmentObject(BottleVM.shared)
+            .onAppear {
+                NSWindow.allowsAutomaticWindowTabbing = false
+                appDelegate.openMainWindow = {
+                    openWindow(id: GalvadosApp.mainWindowID)
+                }
+                if !appDelegate.hasDeletedOldLogs {
+                    appDelegate.hasDeletedOldLogs = true
+                    Task.detached {
+                        GalvadosApp.deleteOldLogs()
+                    }
+                }
+            }
     }
 }

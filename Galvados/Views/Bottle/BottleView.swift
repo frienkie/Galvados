@@ -21,9 +21,7 @@ import UniformTypeIdentifiers
 import GalvadosKit
 
 enum BottleStage {
-    case config
     case programs
-    case processes
 }
 
 struct BottleView: View {
@@ -160,10 +158,6 @@ struct BottleView: View {
                     allBottles: availableBottles,
                     editingEntry: target
                 )
-            }
-            .onChange(of: bottle.settings) { oldValue, newValue in
-                guard oldValue != newValue else { return }
-                BottleVM.shared.bottles = BottleVM.shared.bottles
             }
             .navigationDestination(for: PinnedEntry.self) { entry in
                 GameDetailView(

@@ -21,13 +21,19 @@ import SwiftUI
 import GalvadosKit
 import UniformTypeIdentifiers
 
+private struct DetectedWinetricksItem: Identifiable {
+    let id = UUID()
+    let report: WinetricksDetectionReport
+}
+
 struct ProgramView: View {
     @ObservedObject var program: Program
-    @State var programLoading: Bool = false
     @State var cachedIconImage: Image?
     @State private var checkingWrapper = false
     @State private var wrapperError: LocalizedStringKey?
     @State private var confirmWrapperRemoval = false
+    @State private var detectingWinetricks = false
+    @State private var detectedWinetricksItem: DetectedWinetricksItem?
     @AppStorage("configSectionExapnded") private var configSectionExpanded: Bool = true
     @AppStorage("envArgsSectionExpanded") private var envArgsSectionExpanded: Bool = true
 
@@ -126,7 +132,6 @@ struct ProgramView: View {
         panel.title = String(localized: "program.wrapper.authorize.title")
         panel.message = switch plan.target {
         case .directDraw: String(localized: "program.wrapper.authorize.cnc")
-        case .gdi: String(localized: "program.wrapper.authorize.gdi")
         case .direct3D8, .direct3D8And9, .direct3D9: String(localized: "program.wrapper.authorize.dxwrapper")
         }
         panel.prompt = String(localized: "program.wrapper.authorize.install")
@@ -215,7 +220,15 @@ struct ProgramView: View {
                                 } else if !program.installedGraphicsWrapperFiles.isEmpty {
                                     confirmWrapperRemoval = true
                                 } else {
-                                    wrapperError = "program.wrapper.removalUnavailable"
+                                    let executableURL = program.url
+                                    Task { @MainActor in
+                                        let hasFiles = await Task.detached(priority: .userInitiated) {
+                                            WineLegacyWrapperInstaller.hasExistingWrapperFiles(beside: executableURL)
+                                        }.value
+                                        if hasFiles {
+                                            wrapperError = "program.wrapper.removalUnavailable"
+                                        }
+                                    }
                                 }
                             }
                         ))
@@ -230,8 +243,26 @@ struct ProgramView: View {
                     Toggle("program.emulateModeset", isOn: $program.emulateModeset)
                         .toggleStyle(.switch)
                         .help("program.emulateModeset.help")
+                    HStack {
+                        Button("program.winetricks.detect") {
+                            detectWinetricksDependencies()
+                        }
+                        .disabled(detectingWinetricks || checkingWrapper || program.isLaunching)
+                        if detectingWinetricks {
+                            Spacer()
+                            ProgressView("program.winetricks.detecting")
+                                .controlSize(.small)
+                        }
+                    }
                 }
             }
+        }
+        .sheet(item: $detectedWinetricksItem) { item in
+            WinetricksDetectionSheet(
+                bottle: program.bottle,
+                programName: program.name,
+                report: item.report
+            )
         }
         .alert("program.wrapper.title", isPresented: Binding(
             get: { wrapperError != nil },
@@ -279,11 +310,10 @@ struct ProgramView: View {
                     }
                 }
                 Button("button.run") {
-                    programLoading = true
                     program.run()
                 }
-                .disabled(programLoading || checkingWrapper)
-                if programLoading {
+                .disabled(program.isLaunching || checkingWrapper)
+                if program.isLaunching {
                     Spacer()
                         .frame(width: 10)
                     ProgressView()
@@ -314,7 +344,27 @@ struct ProgramView: View {
         .animation(.whiskyDefault, value: configSectionExpanded)
         .animation(.whiskyDefault, value: envArgsSectionExpanded)
         .task {
-            if let fetchedImage = program.peFile?.bestIcon() { self.cachedIconImage = Image(nsImage: fetchedImage) }
+            let targetProgram = program
+            let fetchedImage = await Task.detached(priority: .utility) {
+                targetProgram.peFile?.bestIcon()
+            }.value
+            if let fetchedImage {
+                self.cachedIconImage = Image(nsImage: fetchedImage)
+            }
+        }
+    }
+
+    private func detectWinetricksDependencies() {
+        guard !detectingWinetricks else { return }
+        detectingWinetricks = true
+        let executableURL = program.url
+        let bottleURL = program.bottle.url
+        Task { @MainActor in
+            let report = await Task.detached(priority: .userInitiated) {
+                WineWinetricksDetector.inspect(executable: executableURL, bottleURL: bottleURL)
+            }.value
+            detectingWinetricks = false
+            detectedWinetricksItem = DetectedWinetricksItem(report: report)
         }
     }
 }

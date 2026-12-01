@@ -51,8 +51,15 @@ struct WhiskyWineInstallView: View {
                         .resizable()
                         .frame(width: 80, height: 80)
                         .foregroundStyle(.yellow)
-                    Button("setup.retry") {
-                        startInstall()
+                    HStack(spacing: 12) {
+                        Button("create.cancel") {
+                            showSetup = false
+                        }
+                        .keyboardShortcut(.cancelAction)
+                        Button("setup.retry") {
+                            startInstall()
+                        }
+                        .keyboardShortcut(.defaultAction)
                     }
                 } else {
                     Image(systemName: "checkmark.circle")

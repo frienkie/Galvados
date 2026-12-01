@@ -17,6 +17,9 @@
 //
 
 import Foundation
+import CoreAudio
+import AVFoundation
+import Darwin
 import os
 
 // swiftlint:disable file_length type_body_length
@@ -116,16 +119,46 @@ public class Wine {
         let name: String
     }
 
+    private enum RegistryOverlayEntry: Sendable {
+        case value(String)
+        case deleted
+    }
+
+    // 常驻 wineserver 空闲 5 分钟后自动退出，兼顾热启动速度与闲置内存释放
+    static let persistentServerIdleTimeoutSeconds: Int = 300
+    // -p 与秒数必须紧连传递，不能拆分为两个参数
+    static let persistentServerArgument: String = "-p\(persistentServerIdleTimeoutSeconds)"
+    private static let persistentServerRefreshMarginSeconds: Int = 15
+    private static let persistentServerShutdownGraceSeconds: Int = 30
+
     private struct SessionState: Sendable {
         var prewarmingPaths: Set<String> = []
         var prewarmedSyncModes: [String: EnhancedSync] = [:]
         var prewarmServerEnvs: [String: [String: String]] = [:]
+        var serverLastActivity: [String: ContinuousClock.Instant] = [:]
+        var serverGenerations: [String: UInt64] = [:]
         var activeProgramCounts: [String: Int] = [:]
         var preparedBackends: [String: PreparedBackendKey] = [:]
-        var registryOverlay: [RegistryOverlayKey: String] = [:]
+        var steeredDXVKTargets: Set<String> = []
+        var registryOverlay: [RegistryOverlayKey: RegistryOverlayEntry] = [:]
+    }
+
+    static func isPersistentServerAssumedAlive(
+        hasRecordedMode: Bool,
+        activeProgramCount: Int,
+        lastActivity: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant = .now,
+        idleTimeout: Duration = .seconds(persistentServerIdleTimeoutSeconds)
+    ) -> Bool {
+        guard hasRecordedMode else { return false }
+        if activeProgramCount > 0 { return true }
+        guard let lastActivity else { return false }
+        return lastActivity.duration(to: now) < idleTimeout
     }
 
     private static let sessionState = OSAllocatedUnfairLock(initialState: SessionState())
+    // 串行化 wineserver 重置与常驻启动，避免并发启动竞态杀死或重复拉起守护进程
+    private static let serverLifecycleLock = NSRecursiveLock()
 
     private static func bottleKey(for bottleURL: URL) -> String {
         bottleURL.standardizedFileURL.path(percentEncoded: false)
@@ -245,7 +278,7 @@ public class Wine {
         await WineBottleProvisioning.ensureBottleProvisioned(bottle: bottle)
         timings.mark("provisioning")
         let resolvedBackend = resolveGraphicsBackend(for: bottle, executableURL: url)
-        try prepareGraphicsBackend(for: bottle, executableURL: url)
+        try prepareGraphicsBackend(for: bottle, executableURL: url, preResolvedBackend: resolvedBackend)
         if resolvedBackend == .d3dMetal, shouldSteerToDXVK(executableURL: url) {
             try? await writeSteeredDXVKAppDefaults(for: url, bottle: bottle)
         }
@@ -265,8 +298,11 @@ public class Wine {
         timings.mark("displayCompatibility")
         let wrapperLease = try wrapperLaunchLease(for: url)
         let launchEnvironment = prepareProgramEnvironment(
-            for: bottle, executableURL: url, environment: environment,
-            enhancedCompatibilityMode: useEnhancedCompatibility
+            for: bottle,
+            executableURL: url,
+            environment: environment,
+            enhancedCompatibilityMode: useEnhancedCompatibility,
+            preResolvedBackend: resolvedBackend
         )
         timings.mark("environmentAndWinMM")
 
@@ -300,8 +336,8 @@ public class Wine {
                     }
                 case let .terminated(process):
                     status = process.terminationStatus
-                case .started:
-                    break
+                case let .started(process):
+                    WineAudioForwarder.shared.start(processID: process.processIdentifier)
                 }
             }
             return (status, syncFailed, syncDetail)
@@ -332,7 +368,7 @@ public class Wine {
         }
     }
 
-    /// Pre-warms `wineserver -p` and core Wine background services for a bottle
+    /// Pre-warms `wineserver -p<timeout>` and core Wine background services for a bottle
     /// without blocking the caller or emitting launch logs.
     public static func prewarmBottle(_ bottle: Bottle) {
         guard WhiskyWineInstaller.isWhiskyWineInstalled(),
@@ -342,15 +378,20 @@ public class Wine {
         }
         let key = bottleKey(for: bottle.url)
         let desiredMode = bottle.settings.enhancedSync
-        let shouldStart = sessionState.withLock { state -> Bool in
-            guard !state.prewarmingPaths.contains(key),
-                  state.prewarmedSyncModes[key] != desiredMode else {
-                return false
+        let startGeneration = sessionState.withLock { state -> UInt64? in
+            let stillAlive = isPersistentServerAssumedAlive(
+                hasRecordedMode: state.prewarmedSyncModes[key] == desiredMode,
+                activeProgramCount: state.activeProgramCounts[key] ?? 0,
+                lastActivity: state.serverLastActivity[key],
+                idleTimeout: .seconds(persistentServerIdleTimeoutSeconds - persistentServerRefreshMarginSeconds)
+            )
+            guard !state.prewarmingPaths.contains(key), !stillAlive else {
+                return nil
             }
             state.prewarmingPaths.insert(key)
-            return true
+            return state.serverGenerations[key, default: 0]
         }
-        guard shouldStart else { return }
+        guard let startGeneration else { return }
 
         Task.detached(priority: .utility) {
             await WineBottleProvisioning.ensureBottleProvisioned(bottle: bottle)
@@ -388,12 +429,16 @@ public class Wine {
             let serverEnv = constructWineServerEnvironment(for: bottle)
             sessionState.withLock { state in
                 state.prewarmingPaths.remove(key)
+                // 若预热期间触发了重启或 killBottle，丢弃过期预热结果避免覆盖新代数状态
+                guard state.serverGenerations[key, default: 0] == startGeneration else { return }
                 if didComplete {
                     state.prewarmedSyncModes[key] = desiredMode
                     state.prewarmServerEnvs[key] = serverEnv
+                    state.serverLastActivity[key] = .now
                 } else {
                     state.prewarmedSyncModes.removeValue(forKey: key)
                     state.prewarmServerEnvs.removeValue(forKey: key)
+                    state.serverLastActivity.removeValue(forKey: key)
                 }
             }
         }
@@ -402,41 +447,81 @@ public class Wine {
     /// Terminates persistent `wineserver` daemons for bottles that no longer
     /// have any active programs running under Whisky.
     public static func shutdownIdlePrewarmedServers() {
-        let idleServers = sessionState.withLock { state -> [(path: String, env: [String: String]?)] in
+        let now = ContinuousClock.now
+        let idleServerEnvs = sessionState.withLock { state -> [[String: String]] in
             let idlePaths = state.prewarmedSyncModes.keys.filter { (state.activeProgramCounts[$0] ?? 0) == 0 }
-            var items: [(path: String, env: [String: String]?)] = []
+            var environments: [[String: String]] = []
             for path in idlePaths {
-                items.append((path, state.prewarmServerEnvs[path]))
+                let maybeAlive = isPersistentServerAssumedAlive(
+                    hasRecordedMode: true,
+                    activeProgramCount: 0,
+                    lastActivity: state.serverLastActivity[path],
+                    now: now,
+                    idleTimeout: .seconds(persistentServerIdleTimeoutSeconds + persistentServerShutdownGraceSeconds)
+                )
+                if maybeAlive {
+                    environments.append(state.prewarmServerEnvs[path] ?? [
+                        "WINEPREFIX": path,
+                        "WINEDEBUG": "fixme-all",
+                        "GST_DEBUG": "1"
+                    ])
+                }
                 state.prewarmedSyncModes.removeValue(forKey: path)
                 state.prewarmServerEnvs.removeValue(forKey: path)
+                state.serverLastActivity.removeValue(forKey: path)
             }
-            return items
+            return environments
         }
-        guard FileManager.default.isExecutableFile(atPath: wineserverBinary.path(percentEncoded: false)) else {
+        runWineserverKillsConcurrently(environments: idleServerEnvs, timeout: 0.8)
+    }
+
+    private static func runWineserverKillsConcurrently(
+        environments: [[String: String]],
+        timeout: TimeInterval = 0.8
+    ) {
+        guard !environments.isEmpty,
+              FileManager.default.isExecutableFile(atPath: wineserverBinary.path(percentEncoded: false)) else {
             return
         }
-        for item in idleServers {
+        var processes: [Process] = []
+        processes.reserveCapacity(environments.count)
+        for env in environments {
             let process = Process()
             process.executableURL = wineserverBinary
             process.arguments = ["-k"]
-            process.environment = item.env ?? [
-                "WINEPREFIX": item.path,
-                "WINEDEBUG": "fixme-all",
-                "GST_DEBUG": "1"
-            ]
+            process.environment = env
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
-            try? process.run()
-            process.waitUntilExit()
+            do {
+                try process.run()
+                processes.append(process)
+            } catch {
+                Logger.wineKit.debug("Failed to launch wineserver -k: \(error.localizedDescription)")
+            }
+        }
+        guard !processes.isEmpty else { return }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !processes.contains(where: \.isRunning) {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.015)
+        }
+        for process in processes where process.isRunning {
+            process.terminate()
         }
     }
 
     private static func forceResetServerSynchronously(for bottle: Bottle) {
+        serverLifecycleLock.lock()
+        defer { serverLifecycleLock.unlock() }
         let key = bottleKey(for: bottle.url)
         sessionState.withLock { state in
             state.prewarmedSyncModes.removeValue(forKey: key)
             state.prewarmServerEnvs.removeValue(forKey: key)
+            state.serverLastActivity.removeValue(forKey: key)
             state.preparedBackends.removeValue(forKey: key)
+            state.serverGenerations[key, default: 0] &+= 1
         }
         guard FileManager.default.isExecutableFile(atPath: wineserverBinary.path(percentEncoded: false)) else {
             return
@@ -473,20 +558,31 @@ public class Wine {
     }
 
     private static func ensurePersistentServer(for bottle: Bottle, markReady: Bool = true) {
+        serverLifecycleLock.lock()
+        defer { serverLifecycleLock.unlock() }
         let key = bottleKey(for: bottle.url)
         let desiredMode = bottle.settings.enhancedSync
-        let currentMode = sessionState.withLock { $0.prewarmedSyncModes[key] }
-        guard currentMode != desiredMode,
+        let (currentMode, stillAlive) = sessionState.withLock { state -> (EnhancedSync?, Bool) in
+            let recordedMode = state.prewarmedSyncModes[key]
+            let alive = isPersistentServerAssumedAlive(
+                hasRecordedMode: recordedMode == desiredMode,
+                activeProgramCount: state.activeProgramCounts[key] ?? 0,
+                lastActivity: state.serverLastActivity[key],
+                idleTimeout: .seconds(persistentServerIdleTimeoutSeconds - persistentServerRefreshMarginSeconds)
+            )
+            return (recordedMode, alive)
+        }
+        guard !(currentMode == desiredMode && stillAlive),
               FileManager.default.isExecutableFile(atPath: wineserverBinary.path(percentEncoded: false)) else {
             return
         }
-        if currentMode != nil {
+        if let currentMode, currentMode != desiredMode {
             forceResetServerSynchronously(for: bottle)
         }
         let serverEnv = constructWineServerEnvironment(for: bottle)
         let process = Process()
         process.executableURL = wineserverBinary
-        process.arguments = ["-p"]
+        process.arguments = [persistentServerArgument]
         process.environment = serverEnv
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -494,10 +590,13 @@ public class Wine {
         do {
             try process.run()
             process.waitUntilExit()
-            if markReady && process.terminationStatus == 0 {
+            if process.terminationStatus == 0 {
                 sessionState.withLock { state in
-                    state.prewarmedSyncModes[key] = desiredMode
-                    state.prewarmServerEnvs[key] = serverEnv
+                    state.serverLastActivity[key] = .now
+                    if markReady {
+                        state.prewarmedSyncModes[key] = desiredMode
+                        state.prewarmServerEnvs[key] = serverEnv
+                    }
                 }
             }
         } catch {
@@ -509,6 +608,7 @@ public class Wine {
         let key = bottleKey(for: bottleURL)
         sessionState.withLock { state in
             state.activeProgramCounts[key, default: 0] += 1
+            state.serverLastActivity[key] = .now
         }
     }
 
@@ -521,10 +621,12 @@ public class Wine {
             } else {
                 state.activeProgramCounts[key] = next
             }
+            state.serverLastActivity[key] = .now
             return state.activeProgramCounts.values.reduce(0, +)
         }
         if totalRemaining == 0 {
             WineAudioActivityTracker.shared.endAll()
+            WineAudioForwarder.shared.stop()
         }
     }
 
@@ -559,9 +661,9 @@ public class Wine {
         alias winepath=\"wine64 winepath\"
         """
 
-        let env = constructWineEnvironment(for: bottle, environment: constructWineEnvironment(for: bottle))
-        for environment in env {
-            cmd += "\nexport \(environment.key)=\"\(environment.value)\""
+        let env = constructWineEnvironment(for: bottle)
+        for environment in env.sorted(by: { $0.key < $1.key }) {
+            cmd += "\nexport \(environment.key)=\(environment.value.shellSingleQuoted)"
         }
 
         return cmd
@@ -679,14 +781,24 @@ public class Wine {
 
     public static func killBottle(bottle: Bottle) throws {
         let key = bottleKey(for: bottle.url)
-        sessionState.withLock { state in
+        let steeredPrefix = key + "::"
+        let remainingActiveCount = sessionState.withLock { state -> Int in
             state.prewarmedSyncModes.removeValue(forKey: key)
             state.prewarmServerEnvs.removeValue(forKey: key)
+            state.serverLastActivity.removeValue(forKey: key)
             state.prewarmingPaths.remove(key)
             state.activeProgramCounts.removeValue(forKey: key)
             state.preparedBackends.removeValue(forKey: key)
+            state.steeredDXVKTargets = state.steeredDXVKTargets.filter { !$0.hasPrefix(steeredPrefix) }
+            state.serverGenerations[key, default: 0] &+= 1
+            return state.activeProgramCounts.values.reduce(0, +)
         }
-        WineAudioActivityTracker.shared.endAll()
+        clearRegistryOverlay(bottleURL: bottle.url)
+        // 仅当全局已无任何容器处于活跃状态时才关闭音频延迟抑制与音频转发
+        if remainingActiveCount == 0 {
+            WineAudioActivityTracker.shared.endAll()
+            WineAudioForwarder.shared.stop()
+        }
         Task.detached(priority: .userInitiated) {
             do {
                 _ = try await runWineserver(["-k"], bottle: bottle)
@@ -696,12 +808,198 @@ public class Wine {
         }
     }
 
+    private static func clearAllSessionState() {
+        sessionState.withLock { state in
+            state.prewarmingPaths.removeAll()
+            state.prewarmedSyncModes.removeAll()
+            state.prewarmServerEnvs.removeAll()
+            state.serverLastActivity.removeAll()
+            state.activeProgramCounts.removeAll()
+            state.preparedBackends.removeAll()
+            state.steeredDXVKTargets.removeAll()
+            state.registryOverlay.removeAll()
+            for key in state.serverGenerations.keys {
+                state.serverGenerations[key, default: 0] &+= 1
+            }
+        }
+        WineAudioActivityTracker.shared.endAll()
+        WineAudioForwarder.shared.stop()
+    }
+
+    static func isRuntimeProcessPath(_ processPath: String, under libraryFolder: URL) -> Bool {
+        guard !processPath.isEmpty else { return false }
+        let processURL = URL(filePath: processPath)
+        let normalizedProcess = processURL.standardizedFileURL.path(percentEncoded: false)
+        let resolvedProcess = processURL.resolvingSymlinksInPath().path(percentEncoded: false)
+        let wineRoot = libraryFolder.appending(path: "Wine", directoryHint: .isDirectory)
+
+        func ensureTrailingSlash(_ path: String) -> String {
+            path.hasSuffix("/") ? path : path + "/"
+        }
+
+        let prefixes = Set([
+            ensureTrailingSlash(wineRoot.standardizedFileURL.path(percentEncoded: false)),
+            ensureTrailingSlash(wineRoot.resolvingSymlinksInPath().path(percentEncoded: false))
+        ])
+        return prefixes.contains { prefix in
+            normalizedProcess.hasPrefix(prefix) || resolvedProcess.hasPrefix(prefix)
+        }
+    }
+
+    /// 退出前同步终止所有容器及运行时目录下残留的 Wine 进程
+    public static func terminateAllSynchronously(
+        bottles: [Bottle],
+        under libraryFolder: URL = WhiskyWineInstaller.libraryFolder
+    ) {
+        clearAllSessionState()
+        let environments = bottles.map { bottle -> [String: String] in
+            clearRegistryOverlay(bottleURL: bottle.url)
+            return constructWineServerEnvironment(for: bottle)
+        }
+        runWineserverKillsConcurrently(environments: environments, timeout: 0.8)
+        terminateRuntimeProcessesSynchronously(
+            under: libraryFolder,
+            graceInterval: 0.25,
+            sigtermTimeout: 0.35
+        )
+    }
+
+    /// 异步并发终止所有容器，并回收脱离 wineserver 的运行时残留进程
+    public static func terminateAll(
+        bottles: [Bottle],
+        under libraryFolder: URL = WhiskyWineInstaller.libraryFolder
+    ) async {
+        clearAllSessionState()
+        let environments = bottles.map { bottle -> [String: String] in
+            clearRegistryOverlay(bottleURL: bottle.url)
+            return constructWineServerEnvironment(for: bottle)
+        }
+        runWineserverKillsConcurrently(environments: environments, timeout: 0.8)
+        await terminateRuntimeProcesses(under: libraryFolder, graceDelay: .milliseconds(250))
+    }
+
+    static func terminateRuntimeProcessesSynchronously(
+        under libraryFolder: URL = WhiskyWineInstaller.libraryFolder,
+        graceInterval: TimeInterval = 0.25,
+        sigtermTimeout: TimeInterval = 0.35
+    ) {
+        if graceInterval > 0, !matchingRuntimePIDs(under: libraryFolder).isEmpty {
+            waitUntilRuntimeProcessesExitSynchronously(under: libraryFolder, timeout: graceInterval)
+        }
+        let targets = matchingRuntimePIDs(under: libraryFolder)
+        guard !targets.isEmpty else { return }
+
+        for pid in targets {
+            _ = kill(pid, SIGTERM)
+        }
+        waitUntilRuntimeProcessesExitSynchronously(under: libraryFolder, timeout: sigtermTimeout)
+        sendSigKillToRemainingRuntimeProcesses(targets: targets, under: libraryFolder)
+    }
+
+    /// 清理当前 Galvados 运行时目录下拉起的所有进程（包含脱离 wineserver 的孤儿 winedevice.exe / 游戏进程）
+    public static func terminateRuntimeProcesses(
+        under libraryFolder: URL = WhiskyWineInstaller.libraryFolder,
+        graceDelay: Duration = .milliseconds(350)
+    ) async {
+        clearAllSessionState()
+
+        // 给刚刚发出的 wineserver -k 留出短暂落盘退出窗口，进程已全退时提前返回
+        if !matchingRuntimePIDs(under: libraryFolder).isEmpty {
+            await waitUntilRuntimeProcessesExit(under: libraryFolder, timeout: graceDelay)
+        }
+
+        let targets = matchingRuntimePIDs(under: libraryFolder)
+        guard !targets.isEmpty else { return }
+
+        for pid in targets {
+            _ = kill(pid, SIGTERM)
+        }
+
+        await waitUntilRuntimeProcessesExit(under: libraryFolder, timeout: graceDelay)
+        sendSigKillToRemainingRuntimeProcesses(targets: targets, under: libraryFolder)
+    }
+
+    private static func waitUntilRuntimeProcessesExitSynchronously(
+        under libraryFolder: URL,
+        timeout: TimeInterval,
+        step: TimeInterval = 0.02
+    ) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if matchingRuntimePIDs(under: libraryFolder).isEmpty {
+                return
+            }
+            Thread.sleep(forTimeInterval: step)
+        }
+    }
+
+    private static func waitUntilRuntimeProcessesExit(
+        under libraryFolder: URL,
+        timeout: Duration,
+        step: Duration = .milliseconds(20)
+    ) async {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if matchingRuntimePIDs(under: libraryFolder).isEmpty {
+                return
+            }
+            try? await Task.sleep(for: step)
+        }
+    }
+
+    private static func sendSigKillToRemainingRuntimeProcesses(targets: [pid_t], under libraryFolder: URL) {
+        for pid in targets {
+            // 二次确认 PID 仍属于 Galvados 运行时路径再补发 SIGKILL，避免内核快速复用 PID 造成误杀
+            guard let currentPath = processExecutablePath(pid: pid),
+                  isRuntimeProcessPath(currentPath, under: libraryFolder) else {
+                continue
+            }
+            _ = kill(pid, SIGKILL)
+        }
+    }
+
+    private static func matchingRuntimePIDs(under libraryFolder: URL) -> [pid_t] {
+        let initialBytes = proc_listallpids(nil, 0)
+        guard initialBytes > 0 else { return [] }
+        let capacity = Int(initialBytes) / MemoryLayout<pid_t>.stride + 64
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let actualBytes = pids.withUnsafeMutableBufferPointer { buffer in
+            proc_listallpids(buffer.baseAddress, Int32(buffer.count * MemoryLayout<pid_t>.stride))
+        }
+        guard actualBytes > 0 else { return [] }
+        let count = Int(actualBytes) / MemoryLayout<pid_t>.stride
+        let selfPID = getpid()
+
+        var matched: [pid_t] = []
+        for pid in pids.prefix(count) where pid > 0 && pid != selfPID {
+            if let path = processExecutablePath(pid: pid),
+               isRuntimeProcessPath(path, under: libraryFolder) {
+                matched.append(pid)
+            }
+        }
+        return matched
+    }
+
+    private static func processExecutablePath(pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let length = buffer.withUnsafeMutableBufferPointer { ptr in
+            proc_pidpath(pid, ptr.baseAddress, UInt32(ptr.count))
+        }
+        guard length > 0 else { return nil }
+        let bytes = buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     static func restartServer(bottle: Bottle) async {
         let key = bottleKey(for: bottle.url)
+        let steeredPrefix = key + "::"
         sessionState.withLock { state in
             state.prewarmedSyncModes.removeValue(forKey: key)
             state.prewarmServerEnvs.removeValue(forKey: key)
+            state.serverLastActivity.removeValue(forKey: key)
             state.preparedBackends.removeValue(forKey: key)
+            state.steeredDXVKTargets = state.steeredDXVKTargets.filter { !$0.hasPrefix(steeredPrefix) }
+            state.serverGenerations[key, default: 0] &+= 1
         }
         _ = try? await runWineserver(["-k"], bottle: bottle)
         _ = try? await runWineserver(["-w"], bottle: bottle)
@@ -743,10 +1041,12 @@ public class Wine {
     static func isStrippedCopy(_ deployed: URL, of original: URL) -> Bool {
         guard FileManager.default.fileExists(atPath: deployed.path(percentEncoded: false)),
               (try? isNativePE(deployed)) == true,
-              let existing = try? Data(contentsOf: deployed),
-              let source = try? Data(contentsOf: original),
-              existing.count == source.count,
-              existing.count >= 0x50
+              let deployedSize = try? deployed.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              let sourceSize = try? original.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              deployedSize == sourceSize,
+              deployedSize >= 0x50,
+              let existing = try? Data(contentsOf: deployed, options: .mappedIfSafe),
+              let source = try? Data(contentsOf: original, options: .mappedIfSafe)
         else { return false }
         let window = 0x40 ..< 0x50
         return existing[..<window.lowerBound] == source[..<window.lowerBound]
@@ -795,8 +1095,12 @@ public class Wine {
         }
     }
 
-    public static func prepareGraphicsBackend(for bottle: Bottle, executableURL: URL? = nil) throws {
-        let resolved = resolveGraphicsBackend(for: bottle, executableURL: executableURL)
+    public static func prepareGraphicsBackend(
+        for bottle: Bottle,
+        executableURL: URL? = nil,
+        preResolvedBackend: GraphicsBackend? = nil
+    ) throws {
+        let resolved = preResolvedBackend ?? resolveGraphicsBackend(for: bottle, executableURL: executableURL)
         let steered = (resolved == .d3dMetal && shouldSteerToDXVK(executableURL: executableURL))
         let key = bottleKey(for: bottle.url)
         let targetState = PreparedBackendKey(backend: resolved, metalFX: bottle.settings.metalFX)
@@ -904,7 +1208,6 @@ public class Wine {
             in: system32,
             withContentsIn: Wine.dxvkFolder.appending(path: "x64")
         )
-        reconcileDXGIForDXVK(prefixRoot: bottle.url)
 
         if FileManager.default.fileExists(atPath: syswow64.path(percentEncoded: false)) {
             try FileManager.default.replaceDLLs(
@@ -912,6 +1215,8 @@ public class Wine {
                 withContentsIn: Wine.dxvkFolder.appending(path: "x32")
             )
         }
+        // 在 x64 与 x32 DLL 均复制完成后统一对账并清理残留原生 dxgi.dll
+        reconcileDXGIForDXVK(prefixRoot: bottle.url)
         if bottle.settings.graphicsBackend != .d3dMetal {
             applyMetalFX(bottle: bottle, backend: .dxvk)
         }
@@ -1057,18 +1362,22 @@ public class Wine {
         guard result.status == 0 || missing else { throw WineInterfaceError.commandFailed(result.status) }
         if enabled {
             guard missing else { return }
-            try Data().write(to: receipt, options: .atomic)
             try await addRegistryKey(bottle: bottle, key: key, name: value, data: managed, type: .string)
+            do {
+                try Data().write(to: receipt, options: .atomic)
+            } catch {
+                // 若凭据写入失败则尝试回滚注册表，避免下次无法感知曾经接管
+                _ = try? await runWineCommand(["reg", "delete", key, "-v", value, "-f"], bottle: bottle)
+                setRegistryOverlay(bottleURL: bottle.url, key: key, name: value, entry: .deleted)
+                throw error
+            }
         } else {
             if result.status == 0, result.output.split(whereSeparator: \.isNewline).contains(where: { line in
                 line.split(whereSeparator: \.isWhitespace).map(String.init) == [value, "REG_SZ", managed]
             }) {
                 let deletion = try await runWineCommand(["reg", "delete", key, "-v", value, "-f"], bottle: bottle)
                 guard deletion.status == 0 else { throw WineInterfaceError.commandFailed(deletion.status) }
-                let overlayKey = RegistryOverlayKey(
-                    bottlePath: bottleKey(for: bottle.url), key: key.lowercased(), name: value.lowercased()
-                )
-                sessionState.withLock { _ = $0.registryOverlay.removeValue(forKey: overlayKey) }
+                setRegistryOverlay(bottleURL: bottle.url, key: key, name: value, entry: .deleted)
             }
             try FileManager.default.removeItem(at: receipt)
         }
@@ -1089,6 +1398,14 @@ public class Wine {
             targets.append(helper)
         }
 
+        let key = bottleKey(for: bottle.url)
+        let targetKeys = targets.map { "\(key)::\($0.lowercased())" }
+        // 若本进程内已为相同容器与可执行目标导入过 DXVK AppDefaults，跳过重复的 reg import 启动开销
+        let alreadyApplied = sessionState.withLock { state in
+            targetKeys.allSatisfy { state.steeredDXVKTargets.contains($0) }
+        }
+        guard !alreadyApplied else { return }
+
         var lines = ["Windows Registry Editor Version 5.00", ""]
         for exe in targets {
             lines.append(#"[HKEY_CURRENT_USER\Software\Wine\AppDefaults\\#(exe)\DllOverrides]"#)
@@ -1107,7 +1424,17 @@ public class Wine {
             .appending(path: "whisky-dxvk-launcher-\(UUID().uuidString).reg")
         try ("\u{FEFF}" + document).write(to: regURL, atomically: true, encoding: .utf16LittleEndian)
         defer { try? FileManager.default.removeItem(at: regURL) }
-        _ = try await runWine(["reg", "import", regURL.path(percentEncoded: false)], bottle: bottle)
+        let importResult = try await runWineCommand(
+            ["reg", "import", regURL.path(percentEncoded: false)],
+            bottle: bottle
+        )
+        if importResult.status == 0 {
+            sessionState.withLock { state in
+                for targetKey in targetKeys {
+                    state.steeredDXVKTargets.insert(targetKey)
+                }
+            }
+        }
     }
 
     private static func wrapperLaunchLease(for executable: URL) throws -> SharedSaveFileLock {
@@ -1116,8 +1443,11 @@ public class Wine {
 
     /// Apply detected graphics wrappers and prepare the per-launch WinMM override.
     private static func prepareProgramEnvironment(
-        for bottle: Bottle, executableURL: URL?, environment: [String: String],
-        enhancedCompatibilityMode: Bool = false
+        for bottle: Bottle,
+        executableURL: URL?,
+        environment: [String: String],
+        enhancedCompatibilityMode: Bool = false,
+        preResolvedBackend: GraphicsBackend? = nil
     ) -> [String: String] {
         let useLocalWrappers = enhancedCompatibilityMode && (environment["WINEPREFIX"] ?? bottle.url.path) == bottle.url.path
         let wrappers = if useLocalWrappers, let executableURL {
@@ -1126,7 +1456,11 @@ public class Wine {
             [String]()
         }
         var result = constructWineEnvironment(
-            for: bottle, executableURL: executableURL, environment: environment, localWrappers: wrappers
+            for: bottle,
+            executableURL: executableURL,
+            environment: environment,
+            localWrappers: wrappers,
+            preResolvedBackend: preResolvedBackend
         )
         guard useLocalWrappers, let executableURL else { return result }
 
@@ -1152,7 +1486,11 @@ public class Wine {
 
     /// Construct an environment merging the bottle values with the given values
     private static func constructWineEnvironment(
-        for bottle: Bottle, executableURL: URL? = nil, environment: [String: String] = [:], localWrappers: [String] = []
+        for bottle: Bottle,
+        executableURL: URL? = nil,
+        environment: [String: String] = [:],
+        localWrappers: [String] = [],
+        preResolvedBackend: GraphicsBackend? = nil
     ) -> [String: String] {
         WineBottleProvisioning.reconcileUserProfile(bottleURL: bottle.url)
         let resolvedLocale = WineBottleProvisioning.resolveLocale(bottle: bottle, executableURL: executableURL)
@@ -1178,7 +1516,14 @@ public class Wine {
             result["CX_APPLEGPTK_LIBD3DSHARED_PATH"] = dylib.path(percentEncoded: false)
         }
 
-        let effectiveBackend = resolveGraphicsBackend(for: bottle, executableURL: executableURL)
+        let effectiveBackend = preResolvedBackend ?? resolveGraphicsBackend(for: bottle, executableURL: executableURL)
+        if effectiveBackend != .d3dMetal {
+            // 若容器回退或被分流到非 D3DMetal 后端，清理前面 bottle.settings 写入的 D3DMetal 专用环境变量
+            result.removeValue(forKey: "CX_ACTIVE_GRAPHICS_BACKEND")
+            result.removeValue(forKey: "D3DM_ENABLE_METALFX")
+            result.removeValue(forKey: "D3DM_MTL4")
+            result.removeValue(forKey: "D3DM_SUPPORT_DXR")
+        }
         switch effectiveBackend {
         case .d3dMetal:
             result.removeValue(forKey: "WINEDLLOVERRIDES")
@@ -1197,6 +1542,16 @@ public class Wine {
             result["MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION"] = "1"
             if bottle.settings.dxvkAsync {
                 result["DXVK_ASYNC"] = "1"
+            }
+            switch bottle.settings.dxvkHud {
+            case .full:
+                result["DXVK_HUD"] = "full"
+            case .partial:
+                result["DXVK_HUD"] = "devinfo,fps,frametimes"
+            case .fps:
+                result["DXVK_HUD"] = "fps"
+            case .off:
+                result.removeValue(forKey: "DXVK_HUD")
             }
         case .wined3d:
             result["WINEDLLOVERRIDES"] = "d3d10core=b;d3d11=b;d3d9=b;dxgi=b"
@@ -1249,9 +1604,7 @@ enum WineInterfaceError: LocalizedError {
 }
 
 enum RegistryType: String {
-    case binary = "REG_BINARY"
     case dword = "REG_DWORD"
-    case qword = "REG_QWORD"
     case string = "REG_SZ"
 }
 
@@ -1296,17 +1649,23 @@ extension Wine {
         } else {
             overlayValue = data
         }
-        setRegistryOverlay(bottleURL: bottle.url, key: key, name: name, value: overlayValue)
+        setRegistryOverlay(bottleURL: bottle.url, key: key, name: name, entry: .value(overlayValue))
     }
 
     private static func setRegistryOverlay(bottleURL: URL, key: String, name: String, value: String) {
+        setRegistryOverlay(bottleURL: bottleURL, key: key, name: name, entry: .value(value))
+    }
+
+    private static func setRegistryOverlay(
+        bottleURL: URL, key: String, name: String, entry: RegistryOverlayEntry
+    ) {
         let overlayKey = RegistryOverlayKey(
             bottlePath: bottleKey(for: bottleURL),
             key: key.lowercased(),
             name: name.lowercased()
         )
         sessionState.withLock { state in
-            state.registryOverlay[overlayKey] = value
+            state.registryOverlay[overlayKey] = entry
         }
     }
 
@@ -1330,8 +1689,13 @@ extension Wine {
             key: fullKey.lowercased(),
             name: name.lowercased()
         )
-        if let cached = sessionState.withLock({ $0.registryOverlay[overlayKey] }) {
-            return cached
+        if let entry = sessionState.withLock({ $0.registryOverlay[overlayKey] }) {
+            switch entry {
+            case .value(let cached):
+                return cached
+            case .deleted:
+                return nil
+            }
         }
 
         let hiveURL = bottle.url.appending(path: hiveFile)
@@ -1369,8 +1733,6 @@ extension Wine {
                 if lower.hasPrefix("dword:") {
                     return "0x" + String(lower.dropFirst("dword:".count))
                 }
-                return rawValue
-            case .binary, .qword:
                 return rawValue
             }
         }

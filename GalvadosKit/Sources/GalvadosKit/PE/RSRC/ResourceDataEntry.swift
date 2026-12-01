@@ -40,12 +40,16 @@ public struct ResourceDataEntry: Hashable, Equatable {
     }
 
     public func resolveRVA(sections: [PEFile.Section]) -> UInt32? {
-        sections
-            .first { section in
-                section.virtualAddress <= dataRVA && dataRVA < (section.virtualAddress + section.virtualSize)
-            }
-            .map { section in
-                section.pointerToRawData + (dataRVA - section.virtualAddress)
-            }
+        let rva = UInt64(dataRVA)
+        for section in sections {
+            let va = UInt64(section.virtualAddress)
+            let vsize = UInt64(section.virtualSize)
+            let rawSize = UInt64(section.sizeOfRawData)
+            guard rva >= va, rva < va + max(vsize, rawSize) else { continue }
+            let delta = rva - va
+            guard delta < rawSize else { return nil }
+            return UInt32(exactly: UInt64(section.pointerToRawData) + delta)
+        }
+        return nil
     }
 }

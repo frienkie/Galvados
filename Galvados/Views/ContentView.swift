@@ -32,7 +32,7 @@ struct ContentView: View {
     @AppStorage("selectedBottleURL") private var selectedBottleURL: URL?
     @AppStorage("showAllBottlesGames") private var showAllBottlesGames: Bool = false
     @EnvironmentObject var bottleVM: BottleVM
-    @Binding var showSetup: Bool
+    @State private var showSetup: Bool = false
 
     @State private var selectedSection: SidebarSection = .gameLibrary
     @State private var selected: URL?
@@ -193,12 +193,10 @@ struct ContentView: View {
             .listStyle(.sidebar)
             .searchable(text: $bottleFilter, placement: .sidebar)
             .onChange(of: newlyCreatedBottleURL) { _, url in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    selected = url
-                    withAnimation {
-                        proxy.scrollTo(url, anchor: .center)
-                    }
-                }
+                selectNewlyCreatedBottleIfReady(url, proxy: proxy)
+            }
+            .onChange(of: bottleVM.bottles) { _, _ in
+                selectNewlyCreatedBottleIfReady(newlyCreatedBottleURL, proxy: proxy)
             }
         }
     }
@@ -216,12 +214,8 @@ struct ContentView: View {
                         .disabled(activeBottle.inFlight)
                         .navigationDestination(for: BottleStage.self) { stage in
                             switch stage {
-                            case .config:
-                                ConfigView(bottle: activeBottle)
                             case .programs:
                                 ProgramsView(bottle: activeBottle, path: $settingsPath)
-                            case .processes:
-                                RunningProcessesView(bottle: activeBottle)
                             }
                         }
                         .navigationDestination(for: Program.self) { program in
@@ -280,6 +274,17 @@ struct ContentView: View {
         }
     }
 
+    private func selectNewlyCreatedBottleIfReady(_ url: URL?, proxy: ScrollViewProxy) {
+        guard let url, bottleVM.bottles.contains(where: { $0.url == url }) else {
+            return
+        }
+        selected = url
+        newlyCreatedBottleURL = nil
+        withAnimation {
+            proxy.scrollTo(url, anchor: .center)
+        }
+    }
+
     private func ensureValidSelection(in bottles: [Bottle]) {
         guard !bottles.isEmpty else {
             selected = nil
@@ -308,30 +313,32 @@ struct ContentView: View {
             showSetup = true
         } else {
             if let activeBottle = currentBottle, activeBottle.isAvailable {
-                WineBottleProvisioning.reconcileUserProfile(bottleURL: activeBottle.url)
                 Wine.prewarmBottle(activeBottle)
             }
-            GalvadosApp.updateGPTKPayloadIfNeeded(bottleURLs: bottleVM.bottles.map(\.url))
-            let bottlesToScan = bottleVM.bottles.filter(\.isAvailable)
-            let allBottleURLs = bottlesToScan.map(\.url)
-            Task.detached(priority: .utility) {
-                for bottleURL in allBottleURLs {
-                    WineBottleProvisioning.reconcileUserProfile(bottleURL: bottleURL)
+            if !GalvadosApp.hasRunStartupChecks {
+                GalvadosApp.hasRunStartupChecks = true
+                GalvadosApp.updateGPTKPayloadIfNeeded(bottleURLs: bottleVM.bottles.map(\.url))
+                let bottlesToScan = bottleVM.bottles.filter(\.isAvailable)
+                let allBottleURLs = bottlesToScan.map(\.url)
+                Task.detached(priority: .utility) {
+                    for bottleURL in allBottleURLs {
+                        WineBottleProvisioning.reconcileUserProfile(bottleURL: bottleURL)
+                    }
+                }
+                Task { @MainActor in
+                    for bottle in bottlesToScan {
+                        await bottle.refreshProgramsInBackground(includeStartMenu: true)
+                    }
+                }
+                let task = Task.detached(priority: .utility) {
+                    return await WhiskyWineInstaller.shouldUpdateWhiskyWine()
+                }
+                let updateInfo = await task.value
+                if updateInfo.0 {
+                    autoInstallWineUpdate = true
+                    showSetup = true
                 }
             }
-            Task { @MainActor in
-                for bottle in bottlesToScan {
-                    await bottle.refreshProgramsInBackground(includeStartMenu: true)
-                }
-            }
-        }
-        let task = Task.detached(priority: .utility) {
-            return await WhiskyWineInstaller.shouldUpdateWhiskyWine()
-        }
-        let updateInfo = await task.value
-        if updateInfo.0 {
-            autoInstallWineUpdate = true
-            showSetup = true
         }
     }
 }
@@ -366,6 +373,6 @@ private struct SidebarNavRow: View {
 }
 
 #Preview {
-    ContentView(showSetup: .constant(false))
+    ContentView()
         .environmentObject(BottleVM.shared)
 }

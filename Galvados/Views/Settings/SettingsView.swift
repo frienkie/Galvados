@@ -20,15 +20,21 @@ import SwiftUI
 import GalvadosKit
 
 struct SettingsView: View {
-    @AppStorage("killOnTerminate") var killOnTerminate = true
     @AppStorage("defaultBottleLocation") var defaultBottleLocation = BottleData.defaultBottleDir
+    @AppStorage("forwardWineAudioToDefaultOutput") private var audioForwarding = false
     @State private var settings = SharedSaveSettings.load()
     @State private var saveError: LocalizedStringResource?
 
     var body: some View {
         Form {
             Section("settings.general") {
-                Toggle("settings.toggle.kill.on.terminate", isOn: $killOnTerminate)
+                Toggle("settings.audioForwarding", isOn: $audioForwarding)
+                    .help("settings.audioForwarding.help")
+                    .onChange(of: audioForwarding) { _, enabled in
+                        if !enabled {
+                            WineAudioForwarding.stop()
+                        }
+                    }
                 ActionView(
                     text: "settings.path",
                     subtitle: defaultBottleLocation.prettyPath(),

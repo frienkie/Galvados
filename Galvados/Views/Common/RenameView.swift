@@ -62,11 +62,13 @@ struct RenameView: View {
     }
 
     var isNameValid: Bool {
-        !name.isEmpty
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func submit() {
-        renameAction(name)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        renameAction(trimmed)
         dismiss()
     }
 }

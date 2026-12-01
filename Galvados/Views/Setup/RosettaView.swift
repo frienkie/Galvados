@@ -88,13 +88,15 @@ struct RosettaView: View {
     func checkOrInstall() async {
         if Rosetta2.isRosettaInstalled {
             installing = false
-            sleep(2)
+            try? await Task.sleep(for: .seconds(2))
             proceed()
         } else {
             do {
-                successful = try await Rosetta2.installRosetta()
+                let installed = try await Rosetta2.installRosetta()
+                successful = installed
                 installing = false
-                try await Task.sleep(for: .seconds(2))
+                guard installed else { return }
+                try? await Task.sleep(for: .seconds(2))
                 proceed()
             } catch {
                 successful = false

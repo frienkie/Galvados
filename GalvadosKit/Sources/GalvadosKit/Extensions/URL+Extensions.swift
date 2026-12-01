@@ -28,6 +28,35 @@ extension String {
         }
         return str
     }
+
+    /// 使用 POSIX 单引号转义字符串，供传递给 shell 命令使用
+    public var shellSingleQuoted: String {
+        "'" + replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// 转义 AppleScript 双引号字符串字面量中的特殊字符
+    public var appleScriptEscaped: String {
+        replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
+    /// 构造在 Terminal 中执行当前 shell 命令的 AppleScript，防止冷启动时重复弹出空白窗口
+    public var terminalAppleScript: String {
+        let escaped = appleScriptEscaped
+        return """
+        set wasRunning to application "Terminal" is running
+        tell application "Terminal"
+            if not wasRunning and (count of windows) > 0 then
+                do script "\(escaped)" in window 1
+            else
+                do script "\(escaped)"
+            end if
+            activate
+        end tell
+        """
+    }
 }
 
 extension URL {

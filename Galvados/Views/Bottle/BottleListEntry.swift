@@ -89,8 +89,11 @@ struct BottleListEntry: View {
                                 let newBottePath = url
                                     .appending(path: bottle.url.lastPathComponent)
 
-                                bottle.move(destination: newBottePath)
-                                selected = newBottePath
+                                bottle.move(destination: newBottePath) { succeeded in
+                                    if succeeded {
+                                        selected = newBottePath
+                                    }
+                                }
                             }
                         }
                     }

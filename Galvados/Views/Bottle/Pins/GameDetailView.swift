@@ -75,7 +75,7 @@ struct GameDetailView: View {
         .confirmationDialog("library.remove.confirmTitle", isPresented: $showRemoveConfirm) {
             Button("button.unpin", role: .destructive) {
                 entry.program.pinned = false
-                bottle.updateInstalledPrograms()
+                Task { await bottle.refreshProgramsInBackground(includeStartMenu: false) }
                 dismiss()
             }
             Button("create.cancel", role: .cancel) {}
@@ -83,13 +83,16 @@ struct GameDetailView: View {
             Text("library.remove.confirmMessage")
         }
         .task {
-            if let peFile = entry.program.peFile {
-                let task = Task.detached {
-                    guard let image = peFile.bestIcon(), image.isValid else { return nil as Image? }
-                    return Image(nsImage: image)
+            let targetProgram = entry.program
+            let task = Task.detached(priority: .utility) {
+                guard let peFile = targetProgram.peFile,
+                      let image = peFile.bestIcon(),
+                      image.isValid else {
+                    return nil as Image?
                 }
-                self.peIcon = await task.value
+                return Image(nsImage: image)
             }
+            self.peIcon = await task.value
         }
     }
 

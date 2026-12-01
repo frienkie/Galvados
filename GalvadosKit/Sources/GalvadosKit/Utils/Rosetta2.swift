@@ -22,9 +22,9 @@ import os.log
 public class Rosetta2 {
     private static let rosetta2RuntimeBin = "/Library/Apple/usr/libexec/oah/libRosettaRuntime"
 
-    public static let isRosettaInstalled: Bool = {
-        return FileManager.default.fileExists(atPath: rosetta2RuntimeBin)
-    }()
+    public static var isRosettaInstalled: Bool {
+        FileManager.default.fileExists(atPath: rosetta2RuntimeBin)
+    }
 
     public static func installRosetta() async throws -> Bool {
         let process = Process()
@@ -51,6 +51,7 @@ public class Rosetta2 {
             do {
                 try process.run()
             } catch {
+                try? fileHandle.close()
                 continuation.resume(throwing: error)
             }
         }

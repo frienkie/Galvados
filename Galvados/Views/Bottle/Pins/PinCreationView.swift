@@ -37,6 +37,7 @@ struct PinCreationView: View {
     @State private var coverURL: String?
     @State private var initialCoverURL: String?
     @State private var localCoverFileName: String?
+    @State private var cachedLocalCoverImage: Image?
     @State private var selectedSource: MetadataSource = .custom
     @State private var externalId: String?
 
@@ -47,6 +48,7 @@ struct PinCreationView: View {
     @State private var isDuplicate: Bool = false
     @State private var showCandidates: Bool = false
     @State private var enrichGeneration: Int = 0
+    @State private var recognitionTask: Task<Void, Never>?
 
     @Environment(\.dismiss) private var dismiss
 
@@ -144,6 +146,9 @@ struct PinCreationView: View {
                     await runAutoRecognition(for: fileURL)
                 }
             }
+            .onDisappear {
+                recognitionTask?.cancel()
+            }
         }
         .frame(width: 680, height: 560)
     }
@@ -168,7 +173,10 @@ struct PinCreationView: View {
                                 ?? targetBottle.url.appending(path: "drive_c")
                         ) { picked in
                             fileURL = picked
-                            Task { await runAutoRecognition(for: picked) }
+                            recognitionTask?.cancel()
+                            recognitionTask = Task {
+                                await runAutoRecognition(for: picked)
+                            }
                         }
                     }
                     .controlSize(.small)
@@ -322,9 +330,8 @@ struct PinCreationView: View {
             Color.clear
                 .frame(width: 135, height: 180)
                 .overlay {
-                    if let localName = localCoverFileName,
-                       let localImg = NSImage(contentsOf: targetBottle.coversFolderURL.appending(path: localName)) {
-                        Image(nsImage: localImg).resizable().scaledToFill()
+                    if let cachedLocalCoverImage {
+                        cachedLocalCoverImage.resizable().scaledToFill()
                     } else if let coverURL, let url = URL(string: coverURL) {
                         AsyncImage(url: url) { phase in
                             if case let .success(image) = phase {
@@ -336,6 +343,17 @@ struct PinCreationView: View {
                     } else {
                         placeholderCover
                     }
+                }
+                .task(id: localCoverFileName) {
+                    guard let localName = localCoverFileName else {
+                        cachedLocalCoverImage = nil
+                        return
+                    }
+                    let coverFileURL = targetBottle.coversFolderURL.appending(path: localName)
+                    cachedLocalCoverImage = await Task.detached(priority: .utility) {
+                        guard let img = NSImage(contentsOf: coverFileURL) else { return nil as Image? }
+                        return Image(nsImage: img)
+                    }.value
                 }
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -371,8 +389,10 @@ struct PinCreationView: View {
 
     private func runAutoRecognition(for url: URL) async {
         enrichGeneration += 1
+        let generation = enrichGeneration
         isRecognizing = true
         let result = await GameMetadataService.autoRecognize(fileURL: url)
+        guard !Task.isCancelled, generation == enrichGeneration else { return }
         isRecognizing = false
 
         searchQuery = result.query
@@ -387,8 +407,11 @@ struct PinCreationView: View {
     private func searchManually() async {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        enrichGeneration += 1
+        let generation = enrichGeneration
         isRecognizing = true
         let found = await GameMetadataService.search(query: trimmed)
+        guard !Task.isCancelled, generation == enrichGeneration else { return }
         isRecognizing = false
         candidates = found
         if !found.isEmpty {
@@ -397,15 +420,16 @@ struct PinCreationView: View {
     }
 
     private func applyCandidate(_ candidate: GameMetadataCandidate) {
+        recognitionTask?.cancel()
         applyMetadata(candidate.metadata, displayName: candidate.displayName)
         enrichGeneration += 1
         let generation = enrichGeneration
-        Task {
+        recognitionTask = Task {
             isRecognizing = true
             let enriched = await GameMetadataService.enrichCandidate(candidate)
             await MainActor.run {
+                guard !Task.isCancelled, generation == enrichGeneration else { return }
                 isRecognizing = false
-                guard generation == enrichGeneration else { return }
                 applyMetadata(enriched.metadata, displayName: enriched.displayName)
             }
         }
@@ -464,8 +488,7 @@ struct PinCreationView: View {
         } else {
             targetBottle.settings.pins.append(PinnedProgram(name: trimmedName, url: fileURL, metadata: builtMetadata))
         }
-        targetBottle.updateInstalledPrograms()
-        BottleVM.shared.bottles = BottleVM.shared.bottles
+        await targetBottle.refreshProgramsInBackground(includeStartMenu: false)
         isSaving = false
         dismiss()
     }

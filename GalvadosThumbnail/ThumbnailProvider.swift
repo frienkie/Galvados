@@ -24,6 +24,11 @@ import GalvadosKit
 class ThumbnailProvider: QLThumbnailProvider {
     override func provideThumbnail(for request: QLFileThumbnailRequest,
                                    _ handler: @escaping (QLThumbnailReply?, Error?) -> Void) {
+        guard request.maximumSize.width > 0, request.maximumSize.height > 0 else {
+            handler(nil, nil)
+            return
+        }
+
         let thumbnailSize = CGSize(width: request.maximumSize.width,
                                    height: request.maximumSize.height)
 
@@ -44,21 +49,18 @@ class ThumbnailProvider: QLThumbnailProvider {
                                        width: request.maximumSize.width * galvadosIconScaleFactor,
                                        height: request.maximumSize.height * galvadosIconScaleFactor)
         do {
-            var image: NSImage?
-
             let peFile = try PEFile(url: request.fileURL)
-            image = peFile.bestIcon()
+            guard let image = peFile.bestIcon() else {
+                handler(nil, nil)
+                return
+            }
 
-            let reply: QLThumbnailReply = QLThumbnailReply.init(contextSize: thumbnailSize) { () -> Bool in
-                if let image = image {
-                    image.draw(in: iconFrame)
-                    let galvadosIcon = NSImage(named: NSImage.Name("Icon"))
-                    galvadosIcon?.draw(in: galvadosIconFrame, from: .zero, operation: .sourceOver, fraction: 1)
-                    return true
-                }
-
-                // We didn't draw anything
-                return false
+            let reply: QLThumbnailReply = QLThumbnailReply(contextSize: thumbnailSize) { () -> Bool in
+                image.draw(in: iconFrame)
+                let bundle = Bundle(for: ThumbnailProvider.self)
+                let galvadosIcon = bundle.image(forResource: "Icon") ?? NSImage(named: NSImage.Name("Icon"))
+                galvadosIcon?.draw(in: galvadosIconFrame, from: .zero, operation: .sourceOver, fraction: 1)
+                return true
             }
 
             handler(reply, nil)

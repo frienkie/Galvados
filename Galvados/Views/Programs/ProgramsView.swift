@@ -26,7 +26,6 @@ struct ProgramsView: View {
     @State private var selectedBlockitems = Set<URL>()
     @Binding var path: NavigationPath
     @State private var sortedPrograms: [Program] = []
-    @State private var resortPrograms = false
     @State private var searchText = ""
 
     @AppStorage("areProgramsExpanded") private var areProgramsExpanded = true
@@ -57,7 +56,9 @@ struct ProgramsView: View {
                         let selectedPrograms = selectedSearchedPrograms
                         if selectedPrograms.contains(program) && selectedPrograms.count > 1 {
                             Button("program.add.selected.blocklist", systemImage: "hand.raised") {
-                                bottle.settings.blocklist.append(contentsOf: selectedPrograms.map { $0.url })
+                                for item in selectedPrograms where !bottle.settings.blocklist.contains(item.url) {
+                                    bottle.settings.blocklist.append(item.url)
+                                }
                                 blocklist = bottle.settings.blocklist
                             }
                             .labelStyle(.titleAndIcon)
@@ -66,7 +67,9 @@ struct ProgramsView: View {
 
                             Section {
                                 Button("program.add.blocklist", systemImage: "hand.raised") {
-                                    bottle.settings.blocklist.append(program.url)
+                                    if !bottle.settings.blocklist.contains(program.url) {
+                                        bottle.settings.blocklist.append(program.url)
+                                    }
                                     blocklist = bottle.settings.blocklist
                                 }
                                 .labelStyle(.titleAndIcon)
@@ -113,29 +116,41 @@ struct ProgramsView: View {
         .onAppear {
             loadData()
         }
-        .onChange(of: resortPrograms) {
-            loadPrograms()
-        }
         .onChange(of: bottle.settings) {
             loadData()
+        }
+        .onChange(of: bottle.programs) {
+            loadPrograms()
         }
     }
 
     private func loadData() {
         loadPrograms()
-        blocklist = bottle.settings.blocklist.filter({
-            return FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
-        })
+        let rawBlocklist = bottle.settings.blocklist
+        Task.detached(priority: .utility) {
+            let existing = rawBlocklist.filter {
+                FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
+            }
+            await MainActor.run {
+                blocklist = existing
+            }
+        }
     }
 
     private func loadPrograms() {
-        let programs = bottle.programs.filter({
-            return FileManager.default.fileExists(atPath: $0.url.path(percentEncoded: false))
-        })
-        sortedPrograms = [
-            programs.pinned.sorted { $0.name < $1.name },
-            programs.unpinned.sorted { $0.name < $1.name }
-        ].flatMap { $0 }
+        let candidatePrograms = bottle.programs
+        Task.detached(priority: .utility) {
+            let existing = candidatePrograms.filter {
+                FileManager.default.fileExists(atPath: $0.url.path(percentEncoded: false))
+            }
+            let sorted = [
+                existing.pinned.sorted { $0.name < $1.name },
+                existing.unpinned.sorted { $0.name < $1.name }
+            ].flatMap { $0 }
+            await MainActor.run {
+                sortedPrograms = sorted
+            }
+        }
     }
 }
 
@@ -145,6 +160,7 @@ struct ProgramItemView: View {
     @Binding var path: NavigationPath
     @State private var showButtons = false
     @State private var pinHovered = false
+    @State private var archBadge: String?
 
     var body: some View {
         HStack {
@@ -164,9 +180,8 @@ struct ProgramItemView: View {
             Text(program.name)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if showButtons {
-                if let peFile = program.peFile,
-                   let archString = peFile.architecture.toString() {
-                    Text(archString)
+                if let archBadge {
+                    Text(archBadge)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
                         .overlay(
@@ -194,6 +209,13 @@ struct ProgramItemView: View {
         .padding(4)
         .onHover { hover in
             showButtons = hover
+        }
+        .task(id: showButtons) {
+            guard showButtons, archBadge == nil else { return }
+            let targetProgram = program
+            archBadge = await Task.detached(priority: .utility) {
+                targetProgram.peFile?.architecture.toString()
+            }.value
         }
     }
 }

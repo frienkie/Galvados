@@ -17,6 +17,7 @@
 //
 
 import Foundation
+import os
 
 /// 负责向 Bangumi、VNDB、YMGal、DLsite 发起多语言 HTTP 请求并转换为统一候选模型
 enum GameMetadataSources {
@@ -246,7 +247,12 @@ enum GameMetadataSources {
         return candidates
     }
 
+    private static let ymgalTokenCache = OSAllocatedUnfairLock<(token: String, expiresAt: Date)?>(initialState: nil)
+
     private static func fetchYMGalToken() async -> String? {
+        if let cached = ymgalTokenCache.withLock({ $0 }), cached.expiresAt > Date.now {
+            return cached.token
+        }
         var components = URLComponents(string: "https://www.ymgal.games/oauth/token")
         components?.queryItems = [
             URLQueryItem(name: "grant_type", value: "client_credentials"),
@@ -259,6 +265,8 @@ enum GameMetadataSources {
               let resp = try? JSONDecoder().decode(YmgalTokenResponse.self, from: data) else {
             return nil
         }
+        let ttl = max(60, min(resp.expiresIn ?? 1800, 7200) - 60)
+        ymgalTokenCache.withLock { $0 = (resp.accessToken, Date.now.addingTimeInterval(ttl)) }
         return resp.accessToken
     }
 
@@ -423,7 +431,11 @@ private struct VndbDeveloper: Decodable { let name: String; let original: String
 
 private struct YmgalTokenResponse: Decodable {
     let accessToken: String
-    enum CodingKeys: String, CodingKey { case accessToken = "access_token" }
+    let expiresIn: TimeInterval?
+    enum CodingKeys: String, CodingKey {
+        case accessToken = "access_token"
+        case expiresIn = "expires_in"
+    }
 }
 private struct YmgalEnvelope<T: Decodable>: Decodable { let data: T? }
 private struct YmgalPage: Decodable { let result: [YmgalListItem] }

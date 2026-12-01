@@ -64,11 +64,14 @@ extension GPTKImporter {
         try fileManager.createDirectory(
             at: link.deletingLastPathComponent(), withIntermediateDirectories: true
         )
-        try? fileManager.removeItem(at: link)
-        try fileManager.createSymbolicLink(
-            atPath: link.path(percentEncoded: false),
-            withDestinationPath: unixLinkDestination
-        )
+        let currentTarget = try? fileManager.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false))
+        if currentTarget != unixLinkDestination {
+            try? fileManager.removeItem(at: link)
+            try fileManager.createSymbolicLink(
+                atPath: link.path(percentEncoded: false),
+                withDestinationPath: unixLinkDestination
+            )
+        }
         logger.info("Installed the MetalFX bridge as \(metalFXBridgeName, privacy: .public)")
     }
 
@@ -104,7 +107,8 @@ extension GPTKImporter {
         let placeholder = bottle.appending(path: "drive_c").appending(path: "windows")
             .appending(path: "system32").appending(path: metalFXBridgeName)
         guard FileManager.default.fileExists(atPath: placeholder.path(percentEncoded: false)) else { return }
-        guard (try? Wine.isNativePE(placeholder)) == false else { return }
+        // 仅清理带 Wine builtin 标记的占位文件，避免误删用户手动放入的未签/无 marker 原生 DLL
+        guard Wine.carriesBuiltinMarker(placeholder) else { return }
         try? FileManager.default.removeItem(at: placeholder)
     }
 

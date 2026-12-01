@@ -31,14 +31,13 @@ public class Tar {
         process.standardError = pipe
 
         try process.run()
+        defer { try? pipe.fileHandleForReading.close() }
 
-        if let output = try pipe.fileHandleForReading.readToEnd() {
-            let outputString = String(data: output, encoding: .utf8) ?? String()
-            process.waitUntilExit()
-            let status = process.terminationStatus
-            if status != 0 {
-                throw outputString
-            }
+        let output = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        let outputString = String(data: output, encoding: .utf8) ?? String()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            throw outputString
         }
     }
 
@@ -52,14 +51,13 @@ public class Tar {
         process.standardError = pipe
 
         try process.run()
+        defer { try? pipe.fileHandleForReading.close() }
 
-        if let output = try pipe.fileHandleForReading.readToEnd() {
-            let outputString = String(data: output, encoding: .utf8) ?? String()
-            process.waitUntilExit()
-            let status = process.terminationStatus
-            if status != 0 {
-                throw outputString
-            }
+        let output = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        let outputString = String(data: output, encoding: .utf8) ?? String()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            throw outputString
         }
     }
 }

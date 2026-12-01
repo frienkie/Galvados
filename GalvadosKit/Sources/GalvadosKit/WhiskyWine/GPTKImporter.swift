@@ -247,10 +247,13 @@ public enum GPTKImporter {
         let fileManager = FileManager.default
         let libDest = store.appending(path: "lib")
         let staging = store.appending(path: "lib.staging")
+        let backup = store.appending(path: "lib.backup")
 
         try fileManager.createDirectory(at: store, withIntermediateDirectories: true)
         try? fileManager.removeItem(at: staging)
+        try? fileManager.removeItem(at: backup)
         var version = payload.version
+        var movedOldToBackup = false
         do {
             try fileManager.copyItem(at: payload.libRoot.resolvingSymlinksInPath(), to: staging)
             try linkUnixBridges(inPayload: staging)
@@ -258,10 +261,18 @@ public enum GPTKImporter {
                 version = try validatePayload(at: staging, isAppleSigned: isAppleSigned).version
             }
             if (try? fileManager.attributesOfItem(atPath: libDest.path(percentEncoded: false))) != nil {
-                try fileManager.removeItem(at: libDest)
+                try fileManager.moveItem(at: libDest, to: backup)
+                movedOldToBackup = true
             }
             try fileManager.moveItem(at: staging, to: libDest)
+            if movedOldToBackup {
+                try? fileManager.removeItem(at: backup)
+            }
         } catch {
+            if movedOldToBackup,
+               !fileManager.fileExists(atPath: libDest.path(percentEncoded: false)) {
+                try? fileManager.moveItem(at: backup, to: libDest)
+            }
             try? fileManager.removeItem(at: staging)
             throw error
         }
@@ -269,7 +280,7 @@ public enum GPTKImporter {
         let record = GPTKStoreRecord(gptkVersion: version, importedAt: Date())
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .xml
-        try encoder.encode(record).write(to: recordURL(inStore: store))
+        try encoder.encode(record).write(to: recordURL(inStore: store), options: .atomic)
         if isAppleSigned != nil {
             stampStoreVerified(inStore: store)
         }

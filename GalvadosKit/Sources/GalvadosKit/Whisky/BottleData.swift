@@ -112,7 +112,7 @@ public struct BottleData: Codable {
         self.entriesFile = entriesFile
     }
 
-    public mutating func loadBottles() -> [Bottle] {
+    public func loadBottles() -> [Bottle] {
         var bottles: [Bottle] = []
 
         for path in paths {
@@ -139,6 +139,8 @@ public struct BottleData: Codable {
     public mutating func registerBottlePath(_ url: URL) -> Bool {
         if !paths.contains(url) {
             paths.append(url) // didSet persists via encode()
+        } else if persistedPaths()?.contains(url) != true {
+            encode()
         }
         return persistedPaths()?.contains(url) ?? false
     }

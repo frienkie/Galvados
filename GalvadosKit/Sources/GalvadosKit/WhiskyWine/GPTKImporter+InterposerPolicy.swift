@@ -78,20 +78,26 @@ extension GPTKImporter {
             return
         }
 
-        let slot = folder.appending(path: "Wine").appending(path: "lib").appending(path: "wine")
-            .appending(path: "x86_64-windows").appending(path: videoProcessorInterposer.slotName)
-        let slotIsDeploys = isVideoProcessorInstalled(inLibraryFolder: folder)
-            || isGPTKForwarder(slot, matching: store.appending(path: "lib"))
-        guard hasVideoProcessor(inLibraryFolder: folder), slotIsDeploys else {
-            return
-        }
+        var anyActive = false
+        for interposer in interposers {
+            let slot = folder.appending(path: "Wine").appending(path: "lib").appending(path: "wine")
+                .appending(path: "x86_64-windows").appending(path: interposer.slotName)
+            let slotIsDeploys = isInstalled(interposer, inLibraryFolder: folder)
+                || isGPTKForwarder(slot, matching: store.appending(path: "lib"))
+            guard has(interposer, inLibraryFolder: folder), slotIsDeploys else {
+                continue
+            }
 
-        do {
-            try installVideoProcessor(intoLibraryFolder: folder)
-        } catch {
-            logger.error("Installing the D3D12 video processor failed: \(error.localizedDescription)")
-            return
+            do {
+                try install(interposer, intoLibraryFolder: folder)
+                anyActive = true
+            } catch {
+                logger.error(
+                    "Installing the \(interposer.label, privacy: .public) interposer failed: \(error.localizedDescription)"
+                )
+            }
         }
+        guard anyActive else { return }
         for bottle in bottles {
             seedInterposerPlaceholders(inBottle: bottle, fromLibraryFolder: folder)
         }

@@ -43,6 +43,10 @@ class ProgramShortcut {
                                                   ofItemAtPath: scriptUrl.path(percentEncoded: false))
 
             // Create Info.plist (set category for Game mode)
+            let escapedBundleName = name
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
             let info = """
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -50,6 +54,8 @@ class ProgramShortcut {
             <dict>
                 <key>CFBundleExecutable</key>
                 <string>launch</string>
+                <key>CFBundleName</key>
+                <string>\(escapedBundleName)</string>
                 <key>CFBundleSupportedPlatforms</key>
                 <array>
                     <string>MacOSX</string>

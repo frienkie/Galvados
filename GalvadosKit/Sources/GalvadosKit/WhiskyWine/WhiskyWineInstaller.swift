@@ -99,20 +99,44 @@ public class WhiskyWineInstaller {
             throw WhiskyWineInstallError.tarballNotFound
         }
 
-        let library = destination.appending(path: "Libraries")
-        if FileManager.default.fileExists(atPath: library.path(percentEncoded: false)) {
-            stopRunningWineProcesses()
-            try FileManager.default.removeItem(at: library)
-        }
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
 
-        try Tar.untar(tarBall: tarball, toURL: destination)
+        // 先解压到同磁盘临时目录并完成完整性校验，避免压缩包损坏时提前误删可用运行时
+        let stagingRoot = destination.appending(path: ".libraries-staging-\(UUID().uuidString)")
+        try fileManager.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: stagingRoot) }
 
-        let versionPlist = library.appending(path: "WhiskyWineVersion").appendingPathExtension("plist")
-        let wine = library.appending(path: "Wine").appending(path: "bin").appending(path: "wine64")
-        guard FileManager.default.fileExists(atPath: versionPlist.path(percentEncoded: false)),
-              FileManager.default.isExecutableFile(atPath: wine.path(percentEncoded: false)) else {
+        try Tar.untar(tarBall: tarball, toURL: stagingRoot)
+
+        let stagedLibrary = stagingRoot.appending(path: "Libraries")
+        let stagedVersionPlist = stagedLibrary.appending(path: "WhiskyWineVersion").appendingPathExtension("plist")
+        let stagedWine = stagedLibrary.appending(path: "Wine").appending(path: "bin").appending(path: "wine64")
+        guard fileManager.fileExists(atPath: stagedVersionPlist.path(percentEncoded: false)),
+              fileManager.isExecutableFile(atPath: stagedWine.path(percentEncoded: false)) else {
             throw WhiskyWineInstallError.invalidRuntime
+        }
+
+        let library = destination.appending(path: "Libraries")
+        let backup = destination.appending(path: ".libraries-backup-\(UUID().uuidString)")
+        var movedOldToBackup = false
+        if fileManager.fileExists(atPath: library.path(percentEncoded: false)) {
+            stopRunningWineProcesses(under: library)
+            try fileManager.moveItem(at: library, to: backup)
+            movedOldToBackup = true
+        }
+
+        do {
+            try fileManager.moveItem(at: stagedLibrary, to: library)
+            if movedOldToBackup {
+                try? fileManager.removeItem(at: backup)
+            }
+        } catch {
+            if movedOldToBackup,
+               !fileManager.fileExists(atPath: library.path(percentEncoded: false)) {
+                try? fileManager.moveItem(at: backup, to: library)
+            }
+            throw error
         }
 
         // Install default CN/JP/EN system font links into the runtime's global fonts folder.
@@ -127,26 +151,25 @@ public class WhiskyWineInstaller {
         GPTKImporter.redeployAfterRuntimeInstall(intoLibraryFolder: library, inApplicationFolder: destination)
     }
 
-    private static func stopRunningWineProcesses() {
-        let killall = URL(fileURLWithPath: "/usr/bin/killall")
-        guard FileManager.default.isExecutableFile(atPath: killall.path) else { return }
-        for target in ["wineserver", "wine64", "wine64-preloader"] {
-            let proc = Process()
-            proc.executableURL = killall
-            proc.arguments = [target]
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
-            try? proc.run()
-            proc.waitUntilExit()
-        }
+    private static func stopRunningWineProcesses(under libraryFolder: URL = libraryFolder) {
+        Wine.terminateRuntimeProcessesSynchronously(
+            under: libraryFolder,
+            graceInterval: 0,
+            sigtermTimeout: 0.35
+        )
     }
 
     public static func uninstall() {
+        stopRunningWineProcesses(under: libraryFolder)
         do {
-            try FileManager.default.removeItem(at: libraryFolder)
+            if FileManager.default.fileExists(atPath: libraryFolder.path(percentEncoded: false)) {
+                try FileManager.default.removeItem(at: libraryFolder)
+            }
         } catch {
             print("Failed to uninstall WhiskyWine: \(error)")
         }
+        WineBottleProvisioning.resetCaches()
+        WineWinMMBridge.resetCache()
     }
 
     public static func shouldUpdateWhiskyWine() async -> (Bool, SemanticVersion) {

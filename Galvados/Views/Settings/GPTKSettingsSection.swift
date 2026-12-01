@@ -25,9 +25,10 @@ struct GPTKSettingsSection: View {
     @State private var runtimeCapable = false
     @State private var readiness: D3DMetalReadiness = .available
     @State private var showEngineNeeded = false
-    @State private var importing = false
+    @State private var isBusy = false
     @State private var showImporter = false
-    @State private var importError: String?
+    @State private var errorAlertTitle: LocalizedStringKey = "settings.gptk.import.failed"
+    @State private var actionError: String?
     @State private var storeFailure: String?
 
     var body: some View {
@@ -57,9 +58,9 @@ struct GPTKSettingsSection: View {
                 Button("settings.gptk.import") {
                     showImporter = true
                 }
-                .disabled(importing)
+                .disabled(isBusy)
 
-                if importing {
+                if isBusy {
                     ProgressView()
                         .controlSize(.small)
                 }
@@ -68,7 +69,7 @@ struct GPTKSettingsSection: View {
                     Button("settings.gptk.remove", role: .destructive) {
                         removePayload()
                     }
-                    .disabled(importing)
+                    .disabled(isBusy)
                 }
             }
         } header: {
@@ -97,19 +98,19 @@ struct GPTKSettingsSection: View {
             importPayload(from: url)
         }
         .alert(
-            "settings.gptk.import.failed",
+            errorAlertTitle,
             isPresented: .init(
-                get: { importError != nil },
+                get: { actionError != nil },
                 set: { isPresented in
                     if !isPresented {
-                        importError = nil
+                        actionError = nil
                     }
                 }
             )
         ) {
             Button("button.ok", role: .cancel) {}
         } message: {
-            Text(importError ?? "")
+            Text(actionError ?? "")
         }
         .alert("settings.gptk.imported.engineNeeded.title", isPresented: $showEngineNeeded) {
             Button("button.ok", role: .cancel) {}
@@ -146,7 +147,7 @@ struct GPTKSettingsSection: View {
     }
 
     private func importPayload(from url: URL) {
-        importing = true
+        isBusy = true
         Task.detached(priority: .userInitiated) {
             let accessing = url.startAccessingSecurityScopedResource()
             defer {
@@ -168,7 +169,7 @@ struct GPTKSettingsSection: View {
                     GPTKDiskImage.detach(mount)
                 }
                 await MainActor.run {
-                    importing = false
+                    isBusy = false
                     storeFailure = nil
                     refresh()
                     showEngineNeeded = readiness.needsCapableEngine
@@ -178,8 +179,9 @@ struct GPTKSettingsSection: View {
                     GPTKDiskImage.detach(mount)
                 }
                 await MainActor.run {
-                    importing = false
-                    importError = error.localizedDescription
+                    isBusy = false
+                    errorAlertTitle = "settings.gptk.import.failed"
+                    actionError = error.localizedDescription
                     refresh()
                 }
             }
@@ -187,6 +189,7 @@ struct GPTKSettingsSection: View {
     }
 
     private func removePayload() {
+        isBusy = true
         Task.detached(priority: .userInitiated) {
             let failure: String?
             do {
@@ -197,8 +200,10 @@ struct GPTKSettingsSection: View {
                 failure = error.localizedDescription
             }
             await MainActor.run {
+                isBusy = false
                 if let failure {
-                    importError = failure
+                    errorAlertTitle = "alert.message"
+                    actionError = failure
                 } else {
                     storeFailure = nil
                 }

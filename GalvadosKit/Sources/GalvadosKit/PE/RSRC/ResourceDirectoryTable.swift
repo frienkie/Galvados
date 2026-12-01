@@ -40,24 +40,39 @@ public struct ResourceDirectoryTable: Hashable, Equatable {
     ///   - pointerToRawData: The offset to the Resource Directory Table in the file handle.
     ///   - types: Only read entrys of the given types. Only applies to the root table. Defaults to `nil`.
     init(handle: FileHandle, pointerToRawData: UInt64, types: [ResourceType]?) {
-        self.init(handle: handle, pointerToRawData: pointerToRawData, offset: 0, types: types)
+        var visited: Set<UInt64> = []
+        self.init(
+            handle: handle,
+            pointerToRawData: pointerToRawData,
+            offset: 0,
+            types: types,
+            depth: 0,
+            visitedOffsets: &visited
+        )
     }
 
-    /// Read the Resource Directory Table
-    ///
-    /// - Parameters:
-    ///   - fileHandle: The file handle to read the data from.
-    ///   - pointerToRawData: The offset to the Resource Directory Table in the file handle.
-    ///   - offset: Additional offset to the `pointerToRawData`.
-    ///             Use only for sub-tables. The root-table has the offset 0.
-    ///   - types: Only read entrys of the given types. Only applies to the root table. Defaults to `nil`.
     init(
         handle: FileHandle,
         pointerToRawData: UInt64,
         offset initialOffset: UInt64,
-        types: [ResourceType]? = nil
+        types: [ResourceType]? = nil,
+        depth: Int = 0,
+        visitedOffsets: inout Set<UInt64>
     ) {
-        var offset = pointerToRawData + initialOffset
+        let offsetKey = pointerToRawData + initialOffset
+        // PE 资源树最多 3 层（Type -> Name/ID -> Language），并防止畸形/带环偏移无限递归
+        guard depth <= 4, visitedOffsets.insert(offsetKey).inserted else {
+            self.characteristics = 0
+            self.timeDateStamp = Date(timeIntervalSince1970: 0)
+            self.version = SemanticVersion(0, 0, 0)
+            self.numberOfNameEntries = 0
+            self.numberOfIdEntries = 0
+            self.subtables = []
+            self.entries = []
+            return
+        }
+
+        var offset = offsetKey
         self.characteristics = handle.extract(UInt32.self, offset: offset) ?? 0
         offset += 4
         let timeDateStamp = handle.extract(UInt32.self, offset: offset) ?? 0
@@ -79,9 +94,25 @@ public struct ResourceDirectoryTable: Hashable, Equatable {
         var entries: [ResourceDataEntry] = []
 
         for _ in 0..<numberOfNameEntries {
-            // We don't care about named entries
-            // the entries we're looking for are ID'd
+            let directoryEntry = ResourceDirectoryEntry.ID(handle: handle, offset: offset)
             offset += 8
+            // 根表按标准 ResourceType ID 过滤；子表允许字符串命名的资源（如 "MAINICON"）
+            guard types == nil else { continue }
+            if directoryEntry.isDirectory {
+                let subtable = ResourceDirectoryTable(
+                    handle: handle,
+                    pointerToRawData: pointerToRawData,
+                    offset: UInt64(directoryEntry.offset),
+                    depth: depth + 1,
+                    visitedOffsets: &visitedOffsets
+                )
+                subtables.append(subtable)
+            } else if let entry = ResourceDataEntry(
+                handle: handle,
+                offset: pointerToRawData + UInt64(directoryEntry.offset)
+            ) {
+                entries.append(entry)
+            }
         }
 
         for _ in 0..<numberOfIdEntries {
@@ -99,7 +130,9 @@ public struct ResourceDirectoryTable: Hashable, Equatable {
                 let subtable = ResourceDirectoryTable(
                     handle: handle,
                     pointerToRawData: pointerToRawData,
-                    offset: UInt64(directoryEntry.offset)
+                    offset: UInt64(directoryEntry.offset),
+                    depth: depth + 1,
+                    visitedOffsets: &visitedOffsets
                 )
                 subtables.append(subtable)
             } else if let entry = ResourceDataEntry(

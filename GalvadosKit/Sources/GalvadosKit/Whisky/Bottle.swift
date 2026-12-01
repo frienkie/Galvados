@@ -71,8 +71,10 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
         guard let index = settings.pins.firstIndex(where: { $0.url == programURL }) else {
             return
         }
-        settings.pins[index].name = name
-        settings.pins[index].metadata = metadata
+        var updated = settings
+        updated.pins[index].name = name
+        updated.pins[index].metadata = metadata
+        settings = updated
     }
 
     /// All pins with their associated programs
@@ -91,22 +93,24 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
         self.isAvailable = isAvailable
         self.metadataURL = metadataURL
 
+        var loadedSettings: BottleSettings
         if inFlight && !FileManager.default.fileExists(atPath: metadataURL.path(percentEncoded: false)) {
-            self.settings = BottleSettings()
+            loadedSettings = BottleSettings()
         } else {
             do {
-                self.settings = try BottleSettings.decode(from: metadataURL)
+                loadedSettings = try BottleSettings.decode(from: metadataURL)
             } catch {
                 Logger.wineKit.error(
                   "Failed to load settings for bottle `\(metadataURL.path(percentEncoded: false))`: \(error)"
                 )
-                self.settings = BottleSettings()
+                loadedSettings = BottleSettings()
             }
         }
 
         // Get rid of duplicates and pins that reference removed files
         var found: Set<URL> = []
-        self.settings.pins = self.settings.pins.filter { pin in
+        let originalPinCount = loadedSettings.pins.count
+        loadedSettings.pins = loadedSettings.pins.filter { pin in
             guard let url = pin.url else { return false }
             guard !found.contains(url) else { return false }
             found.insert(url)
@@ -121,7 +125,12 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
             return FileManager.default.fileExists(atPath: urlPath) || legallyRemoved
         }
 
-        self.programs = self.settings.pins
+        self._settings = Published(initialValue: loadedSettings)
+        if isAvailable && !inFlight && loadedSettings.pins.count != originalPinCount {
+            saveSettings()
+        }
+
+        self.programs = loadedSettings.pins
             .compactMap(\.url)
             .map { Program(url: $0, bottle: self) }
     }

@@ -80,7 +80,12 @@ final class BottleVM: ObservableObject, @unchecked Sendable {
 
     @MainActor
     func loadBottles() {
+        let previousBottles = bottles
         bottles = bottlesList.loadBottles()
+        // 清理旧容器对 Program 的强引用数组，打破 Bottle <-> Program 引用环便于释放内存
+        for oldBottle in previousBottles {
+            oldBottle.programs.removeAll()
+        }
     }
 
     func countActive() -> Int {

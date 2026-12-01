@@ -64,6 +64,8 @@ extension GPTKImporter {
 
     /// Deploys the stored payload into the runtime tree per Apple's documented layout.
     public static func deployStoredPayload() throws {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         let store = storeFolder
         if case let .failed(reason) = storeVerdict(inStore: store, isAppleSigned: isAppleSigned(_:identifier:)) {
             throw GPTKImportError.storeNotVerified(reason)
@@ -260,8 +262,10 @@ extension GPTKImporter {
         let originals = store.appending(path: "originals")
         let storeLib = store.appending(path: "lib")
 
-        let originalsAreCurrent = originalsRecord(inStore: store)?.runtimeVersion
-            == runtimeVersionStamp(inLibraryFolder: folder)
+        let storedRuntime = originalsRecord(inStore: store)?.runtimeVersion
+        let currentRuntime = runtimeVersionStamp(inLibraryFolder: folder)
+        // 两端版本号均非 nil 且相等时才说明 originals 备份对应当前运行时，防止 nil == nil 误判
+        let originalsAreCurrent = storedRuntime != nil && storedRuntime == currentRuntime
 
         removeMetalFXBridge(fromLibraryFolder: folder, usingStore: store)
         removeVideoProcessor(fromLibraryFolder: folder, usingStore: store)

@@ -35,14 +35,9 @@ extension Bottle {
         let galvadosCmdURL = Bundle.main.url(forResource: "GalvadosCmd", withExtension: nil)
         if let galvadosCmdURL = galvadosCmdURL {
             let galvadosCmd = galvadosCmdURL.path(percentEncoded: false)
-            let cmd = "eval \\\"$(\\\"\(galvadosCmd)\\\" shellenv \\\"\(settings.name)\\\")\\\""
-
-            let script = """
-            tell application "Terminal"
-            activate
-            do script "\(cmd)"
-            end tell
-            """
+            // 使用单引号转义可执行路径与容器名称，避免空格或引号导致命令注入或断词
+            let cmd = "eval \"$(\(galvadosCmd.shellSingleQuoted) shellenv \(settings.name.shellSingleQuoted))\""
+            let script = cmd.terminalAppleScript
 
             Task.detached(priority: .userInitiated) {
                 var error: NSDictionary?
@@ -210,43 +205,66 @@ extension Bottle {
         for startMenuProgram in startMenuPrograms {
             for program in self.programs where
             program.url.path().caseInsensitiveCompare(startMenuProgram.url.path()) == .orderedSame {
-                program.pinned = true
-                if !settings.pins.contains(where: { $0.url == program.url }) {
-                    settings.pins.append(PinnedProgram(
-                        name: program.url.deletingPathExtension().lastPathComponent,
-                        url: program.url
-                    ))
+                if !program.pinned {
+                    program.pinned = true
                 }
             }
         }
     }
 
     @MainActor
-    func move(destination: URL) {
-        do {
-            if let bottle = BottleVM.shared.bottles.first(where: { $0.url == url }) {
-                bottle.inFlight = true
-                for index in 0..<bottle.settings.pins.count {
-                    let pin = bottle.settings.pins[index]
-                    if let url = pin.url {
-                        bottle.settings.pins[index].url = url.updateParentBottle(old: url,
-                                                                                 new: destination)
+    func move(destination: URL, completion: (@MainActor (Bool) -> Void)? = nil) {
+        let sourceURL = url
+        guard destination != sourceURL else {
+            completion?(true)
+            return
+        }
+
+        let targetBottle = BottleVM.shared.bottles.first(where: { $0.url == sourceURL })
+        targetBottle?.inFlight = true
+        inFlight = true
+
+        Task(priority: .userInitiated) {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try FileManager.default.moveItem(at: sourceURL, to: destination)
+                }.value
+
+                // 仅在目录移动成功后更新 pin/blocklist，避免引用旧路径或写入已不存在的原目录
+                var updatedSettings = settings
+                for index in 0..<updatedSettings.pins.count {
+                    let pin = updatedSettings.pins[index]
+                    if let pinURL = pin.url {
+                        updatedSettings.pins[index].url = pinURL.updateParentBottle(
+                            old: sourceURL,
+                            new: destination
+                        )
                     }
                 }
-
-                for index in 0..<bottle.settings.blocklist.count {
-                    let blockedUrl = bottle.settings.blocklist[index]
-                    bottle.settings.blocklist[index] = blockedUrl.updateParentBottle(old: url,
-                                                                                     new: destination)
+                for index in 0..<updatedSettings.blocklist.count {
+                    let blockedUrl = updatedSettings.blocklist[index]
+                    updatedSettings.blocklist[index] = blockedUrl.updateParentBottle(
+                        old: sourceURL,
+                        new: destination
+                    )
                 }
+
+                let destinationMetadataURL = destination
+                    .appending(path: "Metadata")
+                    .appendingPathExtension("plist")
+                try updatedSettings.encode(to: destinationMetadataURL)
+
+                if let path = BottleVM.shared.bottlesList.paths.firstIndex(of: sourceURL) {
+                    BottleVM.shared.bottlesList.paths[path] = destination
+                }
+                BottleVM.shared.loadBottles()
+                completion?(true)
+            } catch {
+                targetBottle?.inFlight = false
+                inFlight = false
+                showRunError(message: error.localizedDescription)
+                completion?(false)
             }
-            try FileManager.default.moveItem(at: url, to: destination)
-            if let path = BottleVM.shared.bottlesList.paths.firstIndex(of: url) {
-                BottleVM.shared.bottlesList.paths[path] = destination
-            }
-            BottleVM.shared.loadBottles()
-        } catch {
-            print("Failed to move bottle")
         }
     }
 
@@ -260,21 +278,28 @@ extension Bottle {
 
     @MainActor
     func remove(delete: Bool) {
-        do {
-            if let bottle = BottleVM.shared.bottles.first(where: { $0.url == url }) {
-                bottle.inFlight = true
-            }
+        let sourceURL = url
+        let targetBottle = BottleVM.shared.bottles.first(where: { $0.url == sourceURL })
+        targetBottle?.inFlight = true
+        inFlight = true
 
-            if delete {
-                try FileManager.default.removeItem(at: url)
-            }
+        Task(priority: .userInitiated) {
+            do {
+                if delete {
+                    try await Task.detached(priority: .userInitiated) {
+                        try FileManager.default.removeItem(at: sourceURL)
+                    }.value
+                }
 
-            if let path = BottleVM.shared.bottlesList.paths.firstIndex(of: url) {
-                BottleVM.shared.bottlesList.paths.remove(at: path)
+                if let path = BottleVM.shared.bottlesList.paths.firstIndex(of: sourceURL) {
+                    BottleVM.shared.bottlesList.paths.remove(at: path)
+                }
+                BottleVM.shared.loadBottles()
+            } catch {
+                targetBottle?.inFlight = false
+                inFlight = false
+                showRunError(message: error.localizedDescription)
             }
-            BottleVM.shared.loadBottles()
-        } catch {
-            print("Failed to remove bottle")
         }
     }
 

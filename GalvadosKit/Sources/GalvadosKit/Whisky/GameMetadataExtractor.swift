@@ -18,6 +18,8 @@
 
 import AppKit
 import Foundation
+import ImageIO
+import os
 
 /// 从本地可执行文件提取出的多维搜索线索与标识
 public struct ExtractedGameQuery: Sendable {
@@ -168,7 +170,7 @@ public enum GameMetadataExtractor {
     /// 识别路径或名称中的 DLsite 作品号
     public static func detectDlsiteId(in text: String) -> String? {
         let pattern = "(?i)\\b(?:RJ|VJ|RE)\\d{4,}\\b"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        guard let regex = compiledRegex(pattern: pattern) else { return nil }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         guard let match = regex.firstMatch(in: text, range: range),
               let swiftRange = Range(match.range, in: text) else {
@@ -323,7 +325,7 @@ public enum GameMetadataExtractor {
         return nil
     }
 
-    private static func normalizeForMatch(_ text: String) -> String {
+    static func normalizeForMatch(_ text: String) -> String {
         let lower = text.lowercased()
         let scalars = lower.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
         return String(String.UnicodeScalarView(scalars))
@@ -362,6 +364,29 @@ public enum GameMetadataExtractor {
         return (inter / denom) * 0.85
     }
 
+    // 缓存已编译正则表达式，避免每次标题清洗与搜索词匹配重复编译
+    private static let regexCache = OSAllocatedUnfairLock<[String: NSRegularExpression]>(initialState: [:])
+
+    private static func compiledRegex(
+        pattern: String,
+        options: NSRegularExpression.Options = []
+    ) -> NSRegularExpression? {
+        let cacheKey = "\(options.rawValue):\(pattern)"
+        if let cached = regexCache.withLock({ $0[cacheKey] }) {
+            return cached
+        }
+        guard let compiled = try? NSRegularExpression(pattern: pattern, options: options) else {
+            return nil
+        }
+        return regexCache.withLock { cache in
+            if let existing = cache[cacheKey] {
+                return existing
+            }
+            cache[cacheKey] = compiled
+            return compiled
+        }
+    }
+
     private static func replaceRegex(
         _ input: String,
         pattern: String,
@@ -369,7 +394,7 @@ public enum GameMetadataExtractor {
         dotMatchesLine: Bool = false
     ) -> String {
         let options: NSRegularExpression.Options = dotMatchesLine ? [.dotMatchesLineSeparators] : []
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return input }
+        guard let regex = compiledRegex(pattern: pattern, options: options) else { return input }
         let range = NSRange(input.startIndex..<input.endIndex, in: input)
         return regex.stringByReplacingMatches(in: input, range: range, withTemplate: template)
     }
@@ -404,40 +429,29 @@ public enum GameMetadataExtractor {
     }
 
     private static func downscaledJPEGDataIfNeeded(from data: Data, maxDimension: CGFloat) -> Data? {
-        guard let image = NSImage(data: data),
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff) else {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let pixelWidth = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+              let pixelHeight = properties[kCGImagePropertyPixelHeight] as? CGFloat,
+              max(pixelWidth, pixelHeight) > maxDimension else {
             return nil
         }
-        let width = CGFloat(rep.pixelsWide)
-        let height = CGFloat(rep.pixelsHigh)
-        guard max(width, height) > maxDimension, width > 0, height > 0 else {
+        // 使用 ImageIO 直接解码缩略图，避免 NSImage -> TIFF -> Bitmap 的多倍内存往返
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension)
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary),
+              let output = CFDataCreateMutable(nil, 0),
+              let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) else {
             return nil
         }
-        let scale = maxDimension / max(width, height)
-        let targetSize = NSSize(width: floor(width * scale), height: floor(height * scale))
-        let targetRep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: Int(targetSize.width),
-            pixelsHigh: Int(targetSize.height),
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        )
-        guard let targetRep else { return nil }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: targetRep)
-        image.draw(
-            in: NSRect(origin: .zero, size: targetSize),
-            from: NSRect(origin: .zero, size: image.size),
-            operation: .copy,
-            fraction: 1.0
-        )
-        NSGraphicsContext.restoreGraphicsState()
-        return targetRep.representation(using: .jpeg, properties: [.compressionFactor: 0.88])
+        let compressionOptions: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.88]
+        CGImageDestinationAddImage(destination, thumbnail, compressionOptions as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            return nil
+        }
+        return output as Data
     }
 }

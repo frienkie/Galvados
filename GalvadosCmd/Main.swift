@@ -19,7 +19,6 @@
 import Foundation
 import GalvadosKit
 import SwiftyTextTable
-import Progress
 import SemanticVersion
 import ArgumentParser
 
@@ -31,14 +30,11 @@ struct Galvados: AsyncParsableCommand {
         subcommands: [List.self,
                       Create.self,
                       Add.self,
-//                      Export.self,
                       Delete.self,
                       Remove.self,
                       Run.self,
                       LaunchProgram.self,
-                      Shellenv.self
-                      /*Install.self,
-                      Uninstall.self*/])
+                      Shellenv.self])
 }
 
 extension Galvados {
@@ -76,17 +72,20 @@ extension Galvados {
                 try FileManager.default.createDirectory(atPath: bottleURL.path(percentEncoded: false),
                                                         withIntermediateDirectories: true)
                 let bottle = Bottle(bottleUrl: bottleURL, inFlight: true)
-                // Should allow customisation
                 bottle.settings.windowsVersion = .win10
                 bottle.settings.name = name
-//                try await Wine.changeWinVersion(bottle: bottle, win: winVersion)
-//                let wineVer = try await Wine.wineVersion()
                 bottle.settings.wineVersion = SemanticVersion(0, 0, 0)
+                // 由于 inFlight 期间 Bottle.settings 不会写入磁盘，这里主动落盘 Metadata.plist 并持久化容器路径
+                let metadataURL = bottleURL.appending(path: "Metadata").appendingPathExtension("plist")
+                try bottle.settings.encode(to: metadataURL)
 
                 var bottlesList = BottleData()
-                bottlesList.paths.append(bottleURL)
+                guard bottlesList.registerBottlePath(bottleURL) else {
+                    throw ValidationError("Failed to register created bottle.")
+                }
                 print("Created new bottle \"\(name)\".")
             } catch {
+                try? FileManager.default.removeItem(at: bottleURL)
                 throw ValidationError("\(error)")
             }
         }
@@ -98,20 +97,17 @@ extension Galvados {
         @Argument var path: String
 
         mutating func run() throws {
-            // Should be sanitised
-            let bottleURL = URL(filePath: path)
-            let settings = try BottleSettings.decode(from: bottleURL)
+            let bottleURL = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL
+            let metadataURL = bottleURL.appending(path: "Metadata").appendingPathExtension("plist")
+            guard FileManager.default.fileExists(atPath: metadataURL.path(percentEncoded: false)) else {
+                throw ValidationError("Bottle metadata not found at \"\(bottleURL.path(percentEncoded: false))\".")
+            }
+            let settings = try BottleSettings.decode(from: metadataURL)
             var bottlesList = BottleData()
-            bottlesList.paths.append(bottleURL)
+            guard bottlesList.registerBottlePath(bottleURL) else {
+                throw ValidationError("Failed to register bottle path.")
+            }
             print("Bottle \"\(settings.name)\" added.")
-        }
-    }
-
-    struct Export: ParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Export an existing bottle.")
-
-        mutating func run() throws {
-//            print("Create a bottle")
         }
     }
 
@@ -124,15 +120,15 @@ extension Galvados {
             var bottlesList = BottleData()
             let bottles = bottlesList.loadBottles()
 
-            // Should ask for confirmation
+            // 先删除磁盘目录再从清单移除，避免磁盘删除失败后清单失去追踪
             let bottleToRemove = bottles.first(where: { $0.settings.name == name })
             if let bottleToRemove = bottleToRemove {
-                bottlesList.paths.removeAll(where: { $0 == bottleToRemove.url })
                 do {
                     try FileManager.default.removeItem(at: bottleToRemove.url)
+                    bottlesList.paths.removeAll(where: { $0 == bottleToRemove.url })
                     print("Deleted \"\(name)\".")
                 } catch {
-                    print(error)
+                    throw ValidationError("\(error)")
                 }
             } else {
                 throw ValidationError("No bottle called \"\(name)\" found.")
@@ -160,14 +156,14 @@ extension Galvados {
         }
     }
 
-    struct Run: ParsableCommand {
+    struct Run: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Run a program with Galvados.")
 
         @Argument var bottleName: String
         @Argument var path: String
-        @Argument var args: [String] = []
+        @Argument(parsing: .captureForPassthrough) var args: [String] = []
 
-        mutating func run() throws {
+        func run() async throws {
             var bottlesList = BottleData()
             let bottles = bottlesList.loadBottles()
 
@@ -175,9 +171,15 @@ extension Galvados {
                 throw ValidationError("A bottle with that name doesn't exist.")
             }
 
-            let url = URL(fileURLWithPath: path)
+            let url = URL(filePath: path)
             let program = Program(url: url, bottle: bottle)
-            program.runInTerminal()
+            let arguments = args.first == "--" ? Array(args.dropFirst()) : args
+            try await Wine.runProgram(
+                at: url,
+                args: arguments,
+                bottle: bottle,
+                environment: program.generateEnvironment()
+            )
         }
     }
 
@@ -198,7 +200,7 @@ extension Galvados {
             guard FileManager.default.fileExists(atPath: bottleURL.appending(path: "Metadata.plist").path) else {
                 throw ValidationError("The Galvados bottle could not be found.")
             }
-            let bottle = Bottle(bottleUrl: bottleURL)
+            let bottle = Bottle(bottleUrl: bottleURL, isAvailable: true)
             let program = URL(filePath: programPath)
             let arguments = args.first == "--" ? Array(args.dropFirst()) : args
             if program.pathExtension.lowercased() == "bat", arguments.isEmpty, environment.isEmpty {
@@ -224,24 +226,6 @@ extension Galvados {
 
             let envCmd = Wine.generateTerminalEnvironmentCommand(bottle: bottle)
             print(envCmd)
-
-        }
-    }
-
-    struct Install: ParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Install GalvadosWine.")
-
-        mutating func run() throws {
-
-        }
-    }
-
-    struct Uninstall: ParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Uninstall GalvadosWine.")
-
-        @Flag(name: [.long, .short], help: "Uninstall GalvadosWine") var whiskyWine = false
-
-        mutating func run() throws {
 
         }
     }

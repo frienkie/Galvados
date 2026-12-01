@@ -107,7 +107,17 @@ struct InstallStatusView: View {
     @Binding var shouldCheckInstallStatus: Bool
     @State var showUninstall: Bool = false
     @State var name: String
-    @State var text: String = String(localized: "setup.install.checking")
+
+    private var statusText: String {
+        switch isInstalled {
+        case .some(true):
+            return String(localized: "setup.install.installed")
+        case .some(false):
+            return String(localized: "setup.install.notInstalled")
+        case .none:
+            return String(localized: "setup.install.checking")
+        }
+    }
 
     var body: some View {
         HStack {
@@ -121,7 +131,7 @@ struct InstallStatusView: View {
                 }
             }
             .frame(width: 10)
-            Text(String.init(format: text, name))
+            Text(String.init(format: statusText, name))
             Spacer()
             if let installed = isInstalled {
                 if installed && showUninstall {
@@ -131,24 +141,19 @@ struct InstallStatusView: View {
                 }
             }
         }
-        .onChange(of: isInstalled) {
-            if let installed = isInstalled {
-                if installed {
-                    text = String(localized: "setup.install.installed")
-                } else {
-                    text = String(localized: "setup.install.notInstalled")
-                }
-            } else {
-                text = String(localized: "setup.install.checking")
-            }
-        }
     }
 
     func uninstall() {
-        if name == "GalvadosWine" {
-            WhiskyWineInstaller.uninstall()
+        guard name == "GalvadosWine" else {
+            shouldCheckInstallStatus.toggle()
+            return
         }
-
-        shouldCheckInstallStatus.toggle()
+        isInstalled = nil
+        Task.detached(priority: .userInitiated) {
+            WhiskyWineInstaller.uninstall()
+            await MainActor.run {
+                shouldCheckInstallStatus.toggle()
+            }
+        }
     }
 }

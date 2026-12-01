@@ -114,9 +114,11 @@ public enum GameMetadataService {
 
         var allCandidates: [GameMetadataCandidate] = []
         var seenIds = Set<String>()
+        var searchedQueries = Set<String>()
         var usedQuery = extracted.searchQuery
 
         if extracted.steamAppId != nil || extracted.dlsiteId != nil {
+            searchedQueries.insert(GameMetadataExtractor.normalizeForMatch(extracted.searchQuery))
             let initial = await search(
                 query: extracted.searchQuery,
                 language: language,
@@ -128,6 +130,8 @@ public enum GameMetadataService {
 
         for query in extracted.queries.prefix(3) where allCandidates.isEmpty ||
             bestScore(for: allCandidates, queries: extracted.queries) < 0.72 {
+            let normalized = GameMetadataExtractor.normalizeForMatch(query)
+            guard searchedQueries.insert(normalized).inserted else { continue }
             usedQuery = query
             let found = await search(query: query, language: language)
             for item in found where seenIds.insert(item.id).inserted { allCandidates.append(item) }
@@ -193,16 +197,24 @@ public enum GameMetadataService {
             await (nextmoeHit, bgmSearchHits, steamHits, ymgalHits)
 
         var pool: [GameMetadataCandidate] = [candidate]
+        var verifiedIDs: Set<String> = []
         if let resolvedNextmoe {
             pool.append(resolvedNextmoe.candidate)
+            verifiedIDs.insert(resolvedNextmoe.candidate.id)
             if let bgmId = resolvedNextmoe.bgmId, (language.isChinese || language.isJapanese),
                let exactBgm = await GameMetadataSources.fetchBangumiById(bgmId, language: language) {
                 pool.append(exactBgm)
+                verifiedIDs.insert(exactBgm.id)
             }
         }
         pool.append(contentsOf: bgmList + steamList + ymgalList)
 
-        let merged = mergeMatchingCandidates(anchor: candidate, candidates: pool, language: language)
+        let merged = mergeMatchingCandidates(
+            anchor: candidate,
+            candidates: pool,
+            language: language,
+            verifiedSameWorkIDs: verifiedIDs
+        )
         let bestDisplay = nonEmpty(merged.localizedName) ?? candidate.displayName
         return GameMetadataCandidate(
             id: candidate.id,
@@ -247,14 +259,21 @@ public enum GameMetadataService {
         return candidates.map { candidate in
             guard candidate.metadata.source == .vndb else { return candidate }
             var matchedPool: [GameMetadataCandidate] = [candidate]
+            var verifiedIDs: Set<String> = []
             if let vndbId = candidate.metadata.externalId?.lowercased(), let refKun = nextmoeByVndb[vndbId] {
                 matchedPool.append(refKun)
+                verifiedIDs.insert(refKun.id)
             }
             for other in candidates where other.id != candidate.id && other.metadata.source != .vndb {
                 if isSameGame(candidate, other) { matchedPool.append(other) }
             }
             guard matchedPool.count > 1 else { return candidate }
-            let merged = mergeMatchingCandidates(anchor: candidate, candidates: matchedPool, language: language)
+            let merged = mergeMatchingCandidates(
+                anchor: candidate,
+                candidates: matchedPool,
+                language: language,
+                verifiedSameWorkIDs: verifiedIDs
+            )
             return GameMetadataCandidate(
                 id: candidate.id,
                 displayName: nonEmpty(merged.localizedName) ?? candidate.displayName,
@@ -270,10 +289,21 @@ public enum GameMetadataService {
         pinnedAppId: String? = nil,
         pinnedDlsiteId: String? = nil
     ) -> [GameMetadataCandidate] {
-        candidates.sorted { lhs, rhs in
-            candidateRankScore(lhs, queries: queries, pinnedAppId: pinnedAppId, pinnedDlsiteId: pinnedDlsiteId) >
-                candidateRankScore(rhs, queries: queries, pinnedAppId: pinnedAppId, pinnedDlsiteId: pinnedDlsiteId)
-        }
+        // 先算分再排序，避免排序比较器内部重复执行 O(N log N) 次模糊字符串匹配
+        candidates
+            .map { candidate in
+                (
+                    candidate: candidate,
+                    score: candidateRankScore(
+                        candidate,
+                        queries: queries,
+                        pinnedAppId: pinnedAppId,
+                        pinnedDlsiteId: pinnedDlsiteId
+                    )
+                )
+            }
+            .sorted { $0.score > $1.score }
+            .map(\.candidate)
     }
 
     private static func candidateRankScore(
@@ -320,14 +350,17 @@ public enum GameMetadataService {
         return base + candidate.aliases
     }
 
-    /// 仅从同一作品（与锚点标题高度相似）的候选中按系统语言优先补全缺失字段
+    /// 仅从同一作品（与锚点标题高度相似或外部 ID 精确关联）的候选中按系统语言优先补全缺失字段
     private static func mergeMatchingCandidates(
         anchor: GameMetadataCandidate,
         candidates: [GameMetadataCandidate],
-        language: PreferredMetadataLanguage
+        language: PreferredMetadataLanguage,
+        verifiedSameWorkIDs: Set<String> = []
     ) -> GameMetadata {
         let sameWork = candidates.filter { candidate in
-            candidate.id == anchor.id || isSameGame(anchor, candidate)
+            candidate.id == anchor.id
+                || verifiedSameWorkIDs.contains(candidate.id)
+                || isSameGame(anchor, candidate)
         }
         let orderedSources = orderedSources(for: language)
         let prioritized = orderedSources.compactMap { source in
