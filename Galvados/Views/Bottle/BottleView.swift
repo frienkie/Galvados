@@ -184,8 +184,7 @@ struct BottleView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button {
-                let defaultDir = bottle.url.appending(path: "drive_c")
-                PinAddView.pickExecutableFile(defaultDirectory: defaultDir) { pickedURL in
+                PinAddView.pickExecutableFile { pickedURL in
                     pendingCreateFileURL = pickedURL
                 }
             } label: {

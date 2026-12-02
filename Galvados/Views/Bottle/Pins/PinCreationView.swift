@@ -175,7 +175,7 @@ struct PinCreationView: View {
                     Button("create.browse") {
                         PinAddView.pickExecutableFile(
                             defaultDirectory: fileURL?.deletingLastPathComponent()
-                                ?? targetBottle.url.appending(path: "drive_c")
+                                ?? PinAddView.defaultGamePickerDirectory
                         ) { picked in
                             fileURL = picked
                             recognitionTask?.cancel()

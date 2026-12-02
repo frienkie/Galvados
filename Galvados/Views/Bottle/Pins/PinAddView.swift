@@ -27,9 +27,17 @@ struct PinAddView: View {
 
     @State private var isHovering = false
 
+    /// 新增游戏文件选择框默认打开 macOS 系统的“下载”目录
+    static var defaultGamePickerDirectory: URL? {
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+    }
+
     /// 直接弹出系统文件选择框以选择游戏可执行文件
     @MainActor
-    static func pickExecutableFile(defaultDirectory: URL?, onPicked: @escaping (URL) -> Void) {
+    static func pickExecutableFile(
+        defaultDirectory: URL? = PinAddView.defaultGamePickerDirectory,
+        onPicked: @escaping (URL) -> Void
+    ) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -52,8 +60,7 @@ struct PinAddView: View {
 
     var body: some View {
         Button {
-            let defaultDir = bottle.url.appending(path: "drive_c")
-            Self.pickExecutableFile(defaultDirectory: defaultDir, onPicked: onFilePicked)
+            Self.pickExecutableFile(onPicked: onFilePicked)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 RoundedRectangle(cornerRadius: 12)
