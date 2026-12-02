@@ -43,7 +43,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/Library/Developer/Xcode/DerivedData/*/SourcePackages
+            build/DerivedData/SourcePackages
             .build
             GalvadosKit/.build
           key: ${{ runner.os }}-ci-spm-${{ hashFiles('**/Package.resolved') }}
@@ -60,6 +60,9 @@ jobs:
       - name: Build GalvadosKit package
         run: swift build --package-path GalvadosKit
 
+      - name: Run GalvadosKit unit tests
+        run: swift test --package-path GalvadosKit
+
       - name: Build Xcode schemes
         run: |
           set -euo pipefail
@@ -69,11 +72,25 @@ jobs:
               -project Galvados.xcodeproj \
               -scheme "$scheme" \
               -configuration Debug \
+              -destination 'platform=macOS' \
               -derivedDataPath build/DerivedData \
               ARCHS=arm64 \
               build
             echo "::endgroup::"
           done
+
+      - name: Build Galvados (Release)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project Galvados.xcodeproj \
+            -scheme Galvados \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            build
 
       - name: Verify bundled app resources
         run: |

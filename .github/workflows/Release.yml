@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/Library/Developer/Xcode/DerivedData/*/SourcePackages
+            build/DerivedData/SourcePackages
             .build
             GalvadosKit/.build
           key: ${{ runner.os }}-release-spm-${{ hashFiles('**/Package.resolved') }}
@@ -132,6 +132,7 @@ jobs:
             -project Galvados.xcodeproj \
             -scheme Galvados \
             -configuration Release \
+            -destination 'platform=macOS' \
             -derivedDataPath build/DerivedData \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \

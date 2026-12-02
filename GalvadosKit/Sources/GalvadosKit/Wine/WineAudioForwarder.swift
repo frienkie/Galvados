@@ -29,20 +29,22 @@ final class WineAudioForwarder: @unchecked Sendable {
         var generation: UInt64 = 0
     }
 
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    // AVAudioEngine 在早期 Xcode 26.x SDK 中未遵循 Sendable，使用 NSLock 保护状态以兼容全版本 SDK
+    private let lock = NSLock()
+    private var state = State()
 
     private init() {}
 
     func start(processID: pid_t) {
         guard UserDefaults.standard.bool(forKey: "forwardWineAudioToDefaultOutput") else { return }
-        let (shouldSkip, needsStop, myGeneration) = state.withLock { current -> (Bool, Bool, UInt64) in
-            if current.engine != nil && current.lastProcessID == processID {
-                return (true, false, current.generation)
+        let (shouldSkip, needsStop, myGeneration) = lock.withLock { () -> (Bool, Bool, UInt64) in
+            if state.engine != nil && state.lastProcessID == processID {
+                return (true, false, state.generation)
             }
-            let hasExisting = current.engine != nil || current.lastProcessID != nil
-            current.generation &+= 1
-            current.lastProcessID = processID
-            return (false, hasExisting, current.generation)
+            let hasExisting = state.engine != nil || state.lastProcessID != nil
+            state.generation &+= 1
+            state.lastProcessID = processID
+            return (false, hasExisting, state.generation)
         }
         guard !shouldSkip else { return }
         if needsStop {
@@ -61,9 +63,9 @@ final class WineAudioForwarder: @unchecked Sendable {
                 if createdTapID != kAudioObjectUnknown {
                     AudioHardwareDestroyProcessTap(createdTapID)
                 }
-                state.withLock { current in
-                    if current.generation == myGeneration {
-                        current.lastProcessID = nil
+                lock.withLock {
+                    if state.generation == myGeneration {
+                        state.lastProcessID = nil
                     }
                 }
             }
@@ -127,12 +129,12 @@ final class WineAudioForwarder: @unchecked Sendable {
             engine.connect(engine.inputNode, to: engine.mainMixerNode, format: nil)
             try engine.start()
 
-            let committed = state.withLock { current -> Bool in
-                guard current.generation == myGeneration else { return false }
-                current.tapID = tapID
-                current.aggregateID = aggregateID
-                current.engine = engine
-                current.lastProcessID = processID
+            let committed = lock.withLock { () -> Bool in
+                guard state.generation == myGeneration else { return false }
+                state.tapID = tapID
+                state.aggregateID = aggregateID
+                state.engine = engine
+                state.lastProcessID = processID
                 return true
             }
             if committed {
@@ -147,24 +149,24 @@ final class WineAudioForwarder: @unchecked Sendable {
     }
 
     func stop() {
-        let resources = state.withLock { current -> (AudioObjectID, AudioObjectID, AVAudioEngine?) in
-            let resources = (current.tapID, current.aggregateID, current.engine)
-            current.tapID = kAudioObjectUnknown
-            current.aggregateID = kAudioObjectUnknown
-            current.engine = nil
-            current.lastProcessID = nil
-            current.generation &+= 1
+        let resources = lock.withLock { () -> (AudioObjectID, AudioObjectID, AVAudioEngine?) in
+            let resources = (state.tapID, state.aggregateID, state.engine)
+            state.tapID = kAudioObjectUnknown
+            state.aggregateID = kAudioObjectUnknown
+            state.engine = nil
+            state.lastProcessID = nil
+            state.generation &+= 1
             return resources
         }
         destroyResources(tapID: resources.0, aggregateID: resources.1, engine: resources.2)
     }
 
     private func teardownInstalledResources() {
-        let resources = state.withLock { current -> (AudioObjectID, AudioObjectID, AVAudioEngine?) in
-            let resources = (current.tapID, current.aggregateID, current.engine)
-            current.tapID = kAudioObjectUnknown
-            current.aggregateID = kAudioObjectUnknown
-            current.engine = nil
+        let resources = lock.withLock { () -> (AudioObjectID, AudioObjectID, AVAudioEngine?) in
+            let resources = (state.tapID, state.aggregateID, state.engine)
+            state.tapID = kAudioObjectUnknown
+            state.aggregateID = kAudioObjectUnknown
+            state.engine = nil
             return resources
         }
         destroyResources(tapID: resources.0, aggregateID: resources.1, engine: resources.2)

@@ -43,7 +43,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.async {
+        Task { @MainActor in
             self.removeEmptyHelpMenu()
         }
         if !hasShownMoveToApplicationsAlert && !AppDelegate.insideAppsFolder {
