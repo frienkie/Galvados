@@ -43,6 +43,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.async {
+            self.removeEmptyHelpMenu()
+        }
         if !hasShownMoveToApplicationsAlert && !AppDelegate.insideAppsFolder {
             DispatchQueue.main.asyncAfter(deadline: .now()) {
                 NSApp.activate(ignoringOtherApps: true)
@@ -50,6 +53,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hasShownMoveToApplicationsAlert = true
             }
         }
+    }
+
+    @MainActor
+    func removeEmptyHelpMenu() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        if let helpMenu = NSApp.helpMenu,
+           let helpItem = mainMenu.items.first(where: { $0.submenu === helpMenu }) {
+            mainMenu.removeItem(helpItem)
+        } else {
+            let knownHelpTitles: Set<String> = [
+                "Help", "帮助", "輔助說明", "ヘルプ", "도움말", "Aide", "Hilfe", "Ayuda"
+            ]
+            for item in mainMenu.items.reversed() {
+                if item.submenu?.identifier == NSUserInterfaceItemIdentifier("Help")
+                    || knownHelpTitles.contains(item.title) {
+                    mainMenu.removeItem(item)
+                }
+            }
+        }
+        NSApp.helpMenu = nil
     }
 
     func applicationWillTerminate(_ notification: Notification) {

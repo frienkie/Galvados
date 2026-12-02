@@ -133,7 +133,12 @@ struct PinCreationView: View {
                         Task { await savePin() }
                     }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(gameName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || fileURL == nil || isSaving)
+                    .disabled(
+                        gameName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || fileURL == nil
+                            || isSaving
+                            || isRecognizing
+                    )
                 }
             }
             .alert("pin.error.title", isPresented: $isDuplicate) {
@@ -421,9 +426,21 @@ struct PinCreationView: View {
 
     private func applyCandidate(_ candidate: GameMetadataCandidate) {
         recognitionTask?.cancel()
-        applyMetadata(candidate.metadata, displayName: candidate.displayName)
         enrichGeneration += 1
         let generation = enrichGeneration
+
+        guard GameMetadataService.needsLocalizationEnrichment(candidate.metadata) else {
+            isRecognizing = false
+            applyMetadata(candidate.metadata, displayName: candidate.displayName)
+            return
+        }
+
+        // 仍需补全目标语言资料时，不先把未本地化的英文标题与简介写入表单造成闪烁
+        coverURL = candidate.metadata.coverURL
+        localCoverFileName = nil
+        selectedSource = candidate.metadata.source
+        externalId = candidate.metadata.externalId
+
         recognitionTask = Task {
             isRecognizing = true
             let enriched = await GameMetadataService.enrichCandidate(candidate)

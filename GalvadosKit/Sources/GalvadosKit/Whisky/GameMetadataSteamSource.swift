@@ -44,23 +44,58 @@ public enum PreferredMetadataLanguage: Equatable, Sendable {
     public var isChinese: Bool { self == .zhHans || self == .zhHant }
     public var isJapanese: Bool { self == .ja }
 
-    var steamLanguageCode: String {
+    private static let isoToSteamCode: [String: String] = [
+        "zh-hans": "schinese",
+        "zh-hant": "tchinese",
+        "ja": "japanese",
+        "ko": "koreana",
+        "en": "english",
+        "fr": "french",
+        "de": "german",
+        "es": "spanish",
+        "ru": "russian",
+        "pt": "portuguese",
+        "it": "italian",
+        "th": "thai",
+        "pl": "polish",
+        "tr": "turkish",
+        "vi": "vietnamese",
+        "nl": "dutch",
+        "uk": "ukrainian",
+        "cs": "czech",
+        "da": "danish",
+        "fi": "finnish",
+        "ro": "romanian",
+        "ar": "arabic"
+    ]
+
+    var isoLanguageCode: String {
         switch self {
-        case .zhHans: return "schinese"
-        case .zhHant: return "tchinese"
-        case .ja: return "japanese"
-        case .ko: return "koreana"
-        case .en: return "english"
-        case let .other(code):
-            switch code {
-            case "fr": return "french"
-            case "de": return "german"
-            case "es": return "spanish"
-            case "ru": return "russian"
-            case "pt": return "portuguese"
-            case "it": return "italian"
-            default: return "english"
-            }
+        case .zhHans: return "zh-Hans"
+        case .zhHant: return "zh-Hant"
+        case .ja: return "ja"
+        case .ko: return "ko"
+        case .en: return "en"
+        case let .other(code): return code.lowercased()
+        }
+    }
+
+    var steamLanguageCode: String {
+        Self.isoToSteamCode[isoLanguageCode.lowercased()] ?? "english"
+    }
+
+    static func from(steamLanguageCode: String) -> PreferredMetadataLanguage {
+        let lower = steamLanguageCode.lowercased()
+        guard let iso = Self.isoToSteamCode.first(where: { $0.value == lower })?.key else {
+            return .en
+        }
+        switch iso {
+        case "zh-hans": return .zhHans
+        case "zh-hant": return .zhHant
+        case "ja": return .ja
+        case "ko": return .ko
+        case "en": return .en
+        default: return .other(iso)
         }
     }
 
@@ -118,6 +153,7 @@ public enum PreferredMetadataLanguage: Equatable, Sendable {
         case .zhHans: return ["zh_CN", "zh_TW", "en_US"]
         case .zhHant: return ["zh_TW", "zh_CN", "en_US"]
         case .ja: return ["ja_JP", "en_US"]
+        case .ko: return ["ko_KR", "en_US"]
         case .en: return ["en_US"]
         default: return ["en_US"]
         }
@@ -181,13 +217,24 @@ enum GameMetadataSteamSource {
     ) async -> GameMetadataCandidate? {
         var primaryData: SteamAppData?
         var matchedLang: String?
+        var fallbackData: SteamAppData?
+        var fallbackLang: String?
+
         for langCode in language.steamLanguageFallbackCodes {
-            if let fetched = await fetchAppDetails(appId: appId, steamLang: langCode) {
-                if primaryData == nil {
-                    primaryData = fetched
-                    matchedLang = langCode
-                }
-                if nonEmpty(fetched.shortDescription) != nil {
+            guard let fetched = await fetchAppDetails(appId: appId, steamLang: langCode) else { continue }
+            if fallbackData == nil {
+                fallbackData = fetched
+                fallbackLang = langCode
+            }
+            if let desc = nonEmpty(fetched.shortDescription) {
+                let targetLang = PreferredMetadataLanguage.from(steamLanguageCode: langCode)
+                let matchesTarget = langCode == "english"
+                    || GameMetadataExtractor.matchesPreferredLanguage(
+                        desc,
+                        language: targetLang,
+                        allowChineseVariantFallback: false
+                    )
+                if matchesTarget {
                     primaryData = fetched
                     matchedLang = langCode
                     break
@@ -195,10 +242,18 @@ enum GameMetadataSteamSource {
             }
         }
 
-        var englishData: SteamAppData?
-        if matchedLang != "english" {
-            englishData = await fetchAppDetails(appId: appId, steamLang: "english")
+        if primaryData == nil {
+            primaryData = fallbackData
+            matchedLang = fallbackLang
         }
+
+        let headerFallback = primaryData?.headerImage
+        let shouldFetchEnglish = matchedLang != "english"
+        async let englishTask: SteamAppData? = shouldFetchEnglish
+            ? fetchAppDetails(appId: appId, steamLang: "english")
+            : nil
+        async let coverTask: String? = resolveBestCoverURL(appId: appId, headerFallback: headerFallback)
+        let (englishData, resolvedCover) = await (englishTask, coverTask)
 
         guard let chosen = primaryData ?? englishData else { return nil }
         let displayTitle = nonEmpty(chosen.name) ?? nonEmpty(englishData?.name) ?? appId
@@ -208,7 +263,7 @@ enum GameMetadataSteamSource {
         let score = (chosen.metacritic?.score ?? englishData?.metacritic?.score).map { Double($0) / 10.0 }
         let tags = (chosen.genres ?? englishData?.genres ?? []).compactMap(\.description)
         let developers = (chosen.developers ?? englishData?.developers ?? []).filter { !$0.isEmpty }
-        let cover = await resolveBestCoverURL(appId: appId, headerFallback: chosen.headerImage)
+        let cover = resolvedCover ?? englishData?.headerImage
 
         let metadata = GameMetadata(
             originalName: nonEmpty(englishData?.name) ?? displayTitle,

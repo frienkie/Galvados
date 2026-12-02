@@ -73,6 +73,7 @@ struct GalvadosApp: App {
                     }
                 }
             }
+            CommandGroup(replacing: .help) {}
         }
         Settings {
             SettingsView()
@@ -174,6 +175,7 @@ private struct MainWindowHost: View {
             .environmentObject(BottleVM.shared)
             .onAppear {
                 NSWindow.allowsAutomaticWindowTabbing = false
+                appDelegate.removeEmptyHelpMenu()
                 appDelegate.openMainWindow = {
                     openWindow(id: GalvadosApp.mainWindowID)
                 }

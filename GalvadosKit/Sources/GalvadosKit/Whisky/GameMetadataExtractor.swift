@@ -19,6 +19,7 @@
 import AppKit
 import Foundation
 import ImageIO
+import NaturalLanguage
 import os
 
 /// 从本地可执行文件提取出的多维搜索线索与标识
@@ -401,16 +402,110 @@ public enum GameMetadataExtractor {
 
     /// 判断文本是否包含中日韩字符，用于识别简介是否仍为纯英文兜底
     public static func containsCJK(_ text: String) -> Bool {
+        let flags = scriptFlags(for: text)
+        return flags.han || flags.kana || flags.hangul
+    }
+
+    /// 判断标题在目标系统语言下是否必须使用非拉丁文字（用于区分专有拉丁标题与未翻译英文标题）
+    static func titleRequiresNonLatinScript(for language: PreferredMetadataLanguage) -> Bool {
+        switch language {
+        case .zhHans, .zhHant, .ja, .ko:
+            return true
+        case let .other(code):
+            return ["ru", "uk", "th", "ar"].contains(code.lowercased())
+        case .en:
+            return false
+        }
+    }
+
+    /// 判断文本是否匹配目标系统语言（可选择是否允许简繁中文互备）
+    public static func matchesPreferredLanguage(
+        _ text: String,
+        language: PreferredMetadataLanguage,
+        allowChineseVariantFallback: Bool = true
+    ) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let flags = scriptFlags(for: trimmed)
+
+        switch language {
+        case .ja:
+            if flags.kana { return true }
+            return NLLanguageRecognizer.dominantLanguage(for: trimmed) == .japanese
+        case .ko:
+            return flags.hangul
+        case .zhHans, .zhHant:
+            guard flags.han, !flags.kana, !flags.hangul else { return false }
+            if allowChineseVariantFallback { return true }
+            let dominant = NLLanguageRecognizer.dominantLanguage(for: trimmed)
+            if language == .zhHans {
+                return dominant != .traditionalChinese
+            }
+            return dominant != .simplifiedChinese
+        case .en:
+            guard !flags.hasNonLatinScript else { return false }
+            guard trimmed.count >= 16 else { return true }
+            let dominant = NLLanguageRecognizer.dominantLanguage(for: trimmed)
+            return dominant == nil || dominant == .english
+        case let .other(rawCode):
+            return matchesOtherLanguage(trimmed, code: rawCode.lowercased(), flags: flags)
+        }
+    }
+
+    private struct ScriptFlags {
+        var han = false
+        var kana = false
+        var hangul = false
+        var cyrillic = false
+        var arabic = false
+        var thai = false
+
+        var hasNonLatinScript: Bool {
+            han || kana || hangul || cyrillic || arabic || thai
+        }
+    }
+
+    private static func scriptFlags(for text: String) -> ScriptFlags {
+        var flags = ScriptFlags()
         for scalar in text.unicodeScalars {
             let val = scalar.value
-            if (0x4E00...0x9FFF).contains(val)
-                || (0x3400...0x4DBF).contains(val)
-                || (0x3040...0x30FF).contains(val)
-                || (0xAC00...0xD7AF).contains(val) {
-                return true
+            if (0x4E00...0x9FFF).contains(val) || (0x3400...0x4DBF).contains(val) {
+                flags.han = true
+            } else if (0x3040...0x30FF).contains(val) {
+                flags.kana = true
+            } else if (0xAC00...0xD7AF).contains(val)
+                || (0x1100...0x11FF).contains(val)
+                || (0x3130...0x318F).contains(val) {
+                flags.hangul = true
+            } else if (0x0400...0x04FF).contains(val) {
+                flags.cyrillic = true
+            } else if (0x0600...0x06FF).contains(val) {
+                flags.arabic = true
+            } else if (0x0E00...0x0E7F).contains(val) {
+                flags.thai = true
             }
         }
-        return false
+        return flags
+    }
+
+    private static func matchesOtherLanguage(
+        _ text: String,
+        code: String,
+        flags: ScriptFlags
+    ) -> Bool {
+        if code == "ru" || code == "uk" {
+            guard flags.cyrillic else { return false }
+            guard text.count >= 16 else { return true }
+            let dominant = NLLanguageRecognizer.dominantLanguage(for: text)
+            return dominant == nil || dominant == NLLanguage(rawValue: code)
+        }
+        if code == "th" { return flags.thai }
+        if code == "ar" { return flags.arabic }
+        guard !flags.han, !flags.kana, !flags.hangul, !flags.cyrillic else {
+            return false
+        }
+        let target = NLLanguage(rawValue: code)
+        return NLLanguageRecognizer.dominantLanguage(for: text) == target
     }
 
     private static func saveCoverData(_ data: Data, fileExtension: String, into bottle: Bottle) -> String? {
