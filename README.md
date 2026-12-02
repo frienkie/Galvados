@@ -110,7 +110,7 @@
 
 然而，标准 Wine 运行库内置的 32/64 位 `winmm.dll` 仅导出了 186 个常规多媒体接口，在 `GetDriverModuleHandle` 与 `OpenDriver` 之间缺失了 `NotifyCallbackData`，同时也未导出 `WOW32DriverCallback`、`mci32Message` 等 13+ 个早期 Windows 内部 / WOW32 遗留符号，导致补丁自检直接弹窗终止进程。
 
-开启**增强兼容模式**后，Galvados 无需引入任何闭源外部 Windows 系统文件，直接通过**内置自研双模块 PE 转发桥接**彻底解决该问题，同时 100% 保留 macOS CoreAudio 原生音频支持：
+开启**增强兼容模式**后，Galvados 无需引入任何闭源外部 Windows 系统文件，直接通过**内置 PE 转发桥接**彻底解决该问题，同时 100% 保留 macOS CoreAudio 原生音频支持：
 
 * **原生引擎副本（`winmb.dll`）**：将 Wine 运行库内置的 32/64 位 `winmm.dll` 复制并等长重命名为 `winmb.dll`（同步修改 PE 导出表模块名），部署至容器的 `syswow64` 与 `system32` 目录。
 * **极简原生 PE 桥接库（`winmm.dll`，约 4 KB）**：在容器系统目录生成不含 `Wine builtin DLL` 标记的开源 Native PE 桥接模块，实现接口分流：
