@@ -33,7 +33,7 @@
 - 📦 **内置 Wine 运行库** - 集成预配置的 Wine 运行库，无需手动折腾底层依赖，首次启动即可快速完成环境初始化（当前Wine运行库使用11.0 stable）
 - 🚀 **支持外部导入 GPTK** - 支持从外部导入 Apple Game Porting Toolkit（GPTK），解锁 D3DMetal 图形后端并扩展引擎兼容能力
 - ⚙️ **4 种 Direct3D 图形后端切换** - 支持在 `D3DMetal`、`DXMT`、`DXVK` 与 `WineD3D` 之间按需切换，兼顾现代 3D 引擎性能与老旧 2D 引擎兼容性
-- 🔍 **智能程序识别** - 自动扫描并智能识别游戏目录中的主执行程序，减少手动排查启动项与配置路径的繁琐操作
+- 🔍 **智能程序识别** - 自动扫描并智能识别游戏的主执行程序，爬取游戏相关信息
 - 🔤 **CJK 字体度量自动校准** - 内置 `WineCJKFontNormalizer`，自动生成符合 Windows 排版标准（`tmInternalLeading == 0`）的独立度量字体，彻底解决 macOS 下运行 **AliceSoft**等视觉小说引擎时长期存在的[文字溢出与裁切问题](https://forum.gamer.com.tw/C.php?bsn=60446&snA=2084)
 - 💾 **跨容器共享存档** - 自动将各引擎常用的 Documents、Saved Games 与 AppData 等用户目录统一映射至主机，免去切换或重建容器时手动迁移与备份存档的繁琐操作 
 - 🔄 **无感容器升级与刷新** - 通过 `WineBottleProvisioning`（v4）在启动游戏时自动刷新字体软链接与注册表映射，无需删除重建容器即可保留原有存档与配置
