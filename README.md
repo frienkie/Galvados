@@ -38,11 +38,13 @@
 - 💾 **跨容器共享存档** - 自动将各引擎常用的 Documents、Saved Games 与 AppData 等用户目录统一映射至主机，免去切换或重建容器时手动迁移与备份存档的繁琐操作 
 - 🔄 **无感容器升级与刷新** - 通过 `WineBottleProvisioning`（v4）在启动游戏时自动刷新字体软链接与注册表映射，无需删除重建容器即可保留原有存档与配置
 - 📚 **原生 macOS 游戏库管理** - 基于 SwiftUI 构建，轻量流畅，支持集中收纳与快速启动本地视觉小说作品
-- 🌏 **中日文运行环境适配** - 便捷管理容器区域设置（Locale）与字体映射，减少老引擎乱码与字体回退问题
+- 🌏 **中日文运行环境适配** - 便捷管理容器区域设置（Locale）与字体映射，自动检测程序适配区域，解决游戏乱码问题
 - 🎨 **个性化封面与信息展示** - 支持管理游戏图标、封面与启动参数，打造整洁的桌面端视觉小说书架
 - 💾 **独立容器与存档安全** - 清晰管理各容器路径与游戏目录，方便快速定位与备份存档
 - 🛡️ **增强兼容模式** - 自动补齐 Wine 内置 winmm.dll 缺失的早期 Windows 内部导出符号，使用图形包装器劫持解决全屏无响应问题
-- 🖥️ **模拟解析度切换（试验性）** - 启用原生 EmulateModeset 虚拟化低分辨率切换并自动等比放大，解决游戏全屏缩在左上角及鼠标坐标偏移问题（存在已知问题，待上游Wine修复）
+- 🧩 **智能运行库安装** - 自动检测游戏缺失的 DLL 与运行库并调用 Winetricks 一键补全，免去手动排查报错与配置环境的繁琐操作
+- 🔊 **智能音频转发开关（试验性）** - 自动接管并转发 Wine 音频流以实时跟随系统默认输出，彻底解决系统休眠唤醒后声音锁死在内置扬声器的问题（请求录音权限）(修复原理来自[Crossover-sleep-Audio-fix](https://github.com/frienkie/Crossover-Sleep-Audio-fix))
+- 🖥️ **模拟解析度切换开关（试验性）** - 启用原生 EmulateModeset 虚拟化低分辨率切换并自动等比放大，解决游戏全屏缩在左上角及鼠标坐标偏移问题（存在已知问题，待上游Wine修复）
 
 ### 图形后端对照（运行模式）
 
@@ -102,7 +104,7 @@
 
 欢迎提交 Issue、功能建议和 Pull Request。如遇到特定引擎（如 KiriKiri、BGI、AdvHD 等）的兼容性或字体渲染问题，欢迎附上游戏名称、引擎类型与诊断日志反馈。
 ## 增强兼容模式原理
-#### 一、自研 WinMM 双模块兼容转发桥接
+#### 一、WinMM 双模块兼容转发桥接
 
 许多基于 `winmm.dll` 劫持注入的汉化包与 MOD 补丁（如使用 AheadLib 生成的代理库），在 `DllMain` 初始化阶段会通过 `GetSystemDirectory` 加载容器系统目录下的 `winmm.dll`，并对其导出表执行逐项 `GetProcAddress` 非空自检。
 
@@ -133,14 +135,14 @@ flowchart TD
 
 部分老式 2D 引擎（如 Majiro 引擎以及同期依赖 DirectDraw / Direct3D 8·9 的作品）在 Wine 中切换全屏后失去鼠标或键盘响应，通常是因为游戏调用了**独占全屏（Exclusive Fullscreen）与分辨率切换接口**，导致 Wine 的窗口驱动（如 macOS 的 `winemac.drv`）丢失输入焦点或卡死在渲染表面切换上。
 
-针对此类作品，可通过图形包装器拦截老旧的 DirectDraw / D3D8·9 调用，将其转为现代无边框全屏：
+针对此类作品，通过图形包装器拦截老旧的 DirectDraw / D3D8·9 调用，将其转为现代无边框全屏：
 
 1. **DirectDraw 游戏：使用 `cnc-ddraw`**
    * 下载 `cnc-ddraw` 的 `ddraw.dll` 与 `ddraw.ini` 放入游戏主程序（`.exe`）同级目录。
    * 在 `winecfg` 的 **函数库（Libraries）** 中添加 `ddraw` 覆盖项，设为 **原装先于内建（Native, then Builtin）**。
    * 它会自动将独占全屏转为现代无边框窗口，并支持双线性及整数缩放。
-2. **Direct3D 8/9 游戏：使用开源 `DxWrapper`**
-   * Enhanced Compatibility Mode 可按静态导入提示授权安装适用的 x86 stub 与 DxWrapper 配置文件；已有的 dgVoodoo2 安装仍会识别，不会被覆盖或自动移除。
+2. **Direct3D 8/9 游戏：使用 `DxWrapper`**
+   * Enhanced Compatibility Mode 可按静态导入提示授权安装适用的 x86 stub 与 DxWrapper 配置文件。
 
 
 
