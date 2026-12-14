@@ -22,6 +22,11 @@ import AppKit
 import GalvadosKit
 
 class ThumbnailProvider: QLThumbnailProvider {
+    private static let galvadosIcon: NSImage? = {
+        let bundle = Bundle(for: ThumbnailProvider.self)
+        return bundle.image(forResource: "Icon") ?? NSImage(named: NSImage.Name("Icon"))
+    }()
+
     override func provideThumbnail(for request: QLFileThumbnailRequest,
                                    _ handler: @escaping (QLThumbnailReply?, Error?) -> Void) {
         guard request.maximumSize.width > 0, request.maximumSize.height > 0 else {
@@ -57,9 +62,7 @@ class ThumbnailProvider: QLThumbnailProvider {
 
             let reply: QLThumbnailReply = QLThumbnailReply(contextSize: thumbnailSize) { () -> Bool in
                 image.draw(in: iconFrame)
-                let bundle = Bundle(for: ThumbnailProvider.self)
-                let galvadosIcon = bundle.image(forResource: "Icon") ?? NSImage(named: NSImage.Name("Icon"))
-                galvadosIcon?.draw(in: galvadosIconFrame, from: .zero, operation: .sourceOver, fraction: 1)
+                Self.galvadosIcon?.draw(in: galvadosIconFrame, from: .zero, operation: .sourceOver, fraction: 1)
                 return true
             }
 

@@ -42,7 +42,6 @@ enum WineD3DSource: Equatable, Sendable {
     }
 
     private static let gptkReplacedDLLs: Set<String> = ["d3d11.dll", "dxgi.dll"]
-    private static let wineOnlyDLLs: Set<String> = ["d3d10core.dll"]
 
     static func resolve(
         _ dllName: String,
@@ -56,16 +55,12 @@ enum WineD3DSource: Equatable, Sendable {
         let libWine = libraryFolder.appending(path: "Wine").appending(path: "lib")
             .appending(path: "wine").appending(path: "x86_64-windows").appending(path: name)
 
-        if wineOnlyDLLs.contains(name) {
-            return checked(.libWine(libWine))
-        }
         guard gptkReplacedDLLs.contains(name) else {
             return .unavailable(.unsupportedDLL(name))
         }
 
         let payloadDeployed = GPTKImporter.isDeployed(inLibraryFolder: libraryFolder)
-        let slotIsStoreForwarder = GPTKImporter.isGPTKForwarder(libWine, matching: store.appending(path: "lib"))
-        if !payloadDeployed, !slotIsStoreForwarder {
+        if !payloadDeployed && !GPTKImporter.isGPTKForwarder(libWine, matching: store.appending(path: "lib")) {
             let fromLibWine = checked(.libWine(libWine))
             guard case .libWine = fromLibWine else {
                 return fromLibWine

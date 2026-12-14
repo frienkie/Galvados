@@ -162,15 +162,17 @@ public enum PreferredMetadataLanguage: Equatable, Sendable {
 
 /// Steam Store 公开多语言接口适配器（支持简繁互备、英文兜底与竖版封面检测）
 enum GameMetadataSteamSource {
-    private static let userAgent = "Whisky/2.3.5 (https://github.com/Whisky-App/Whisky)"
-
     static func search(
         query: String,
         language: PreferredMetadataLanguage,
         limit: Int = 5
     ) async -> [GameMetadataCandidate] {
+        // Steam storesearch 对简繁中文共享同一套索引，仅尝试首选中文语种与英文即可避免无效空重试
+        let searchLanguages = language.isChinese
+            ? [language == .zhHant ? "tchinese" : "schinese", "english"]
+            : language.steamLanguageFallbackCodes
         var items: [SteamSearchItem] = []
-        for langCode in language.steamLanguageFallbackCodes {
+        for langCode in searchLanguages {
             items = await searchRaw(query: query, steamLang: langCode)
             if !items.isEmpty { break }
         }
@@ -219,14 +221,18 @@ enum GameMetadataSteamSource {
         var matchedLang: String?
         var fallbackData: SteamAppData?
         var fallbackLang: String?
+        var cachedEnglish: SteamAppData?
 
         for langCode in language.steamLanguageFallbackCodes {
             guard let fetched = await fetchAppDetails(appId: appId, steamLang: langCode) else { continue }
+            if langCode == "english" {
+                cachedEnglish = fetched
+            }
             if fallbackData == nil {
                 fallbackData = fetched
                 fallbackLang = langCode
             }
-            if let desc = nonEmpty(fetched.shortDescription) {
+            if let desc = fetched.shortDescription.trimmedNonEmpty {
                 let targetLang = PreferredMetadataLanguage.from(steamLanguageCode: langCode)
                 let matchesTarget = langCode == "english"
                     || GameMetadataExtractor.matchesPreferredLanguage(
@@ -248,17 +254,18 @@ enum GameMetadataSteamSource {
         }
 
         let headerFallback = primaryData?.headerImage
-        let shouldFetchEnglish = matchedLang != "english"
+        let shouldFetchEnglish = matchedLang != "english" && cachedEnglish == nil
         async let englishTask: SteamAppData? = shouldFetchEnglish
             ? fetchAppDetails(appId: appId, steamLang: "english")
             : nil
         async let coverTask: String? = resolveBestCoverURL(appId: appId, headerFallback: headerFallback)
-        let (englishData, resolvedCover) = await (englishTask, coverTask)
+        let (fetchedEnglish, resolvedCover) = await (englishTask, coverTask)
+        let englishData = cachedEnglish ?? fetchedEnglish
 
         guard let chosen = primaryData ?? englishData else { return nil }
-        let displayTitle = nonEmpty(chosen.name) ?? nonEmpty(englishData?.name) ?? appId
+        let displayTitle = chosen.name.trimmedNonEmpty ?? englishData?.name.trimmedNonEmpty ?? appId
         let summary = GameMetadataExtractor.cleanMarkup(
-            nonEmpty(chosen.shortDescription) ?? nonEmpty(englishData?.shortDescription)
+            chosen.shortDescription.trimmedNonEmpty ?? englishData?.shortDescription.trimmedNonEmpty
         )
         let score = (chosen.metacritic?.score ?? englishData?.metacritic?.score).map { Double($0) / 10.0 }
         let tags = (chosen.genres ?? englishData?.genres ?? []).compactMap(\.description)
@@ -266,8 +273,8 @@ enum GameMetadataSteamSource {
         let cover = resolvedCover ?? englishData?.headerImage
 
         let metadata = GameMetadata(
-            originalName: nonEmpty(englishData?.name) ?? displayTitle,
-            chineseName: language.isChinese && matchedLang != "english" ? nonEmpty(chosen.name) : nil,
+            originalName: englishData?.name.trimmedNonEmpty ?? displayTitle,
+            chineseName: language.isChinese && matchedLang != "english" ? chosen.name.trimmedNonEmpty : nil,
             localizedName: displayTitle,
             developer: developers.isEmpty ? nil : developers.joined(separator: "/"),
             releaseDate: chosen.releaseDate?.date ?? englishData?.releaseDate?.date,
@@ -332,23 +339,7 @@ enum GameMetadataSteamSource {
     }
 
     private static func getData(url: URL) async -> Data? {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode) else {
-            return nil
-        }
-        return data
-    }
-
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
+        await GameMetadataSources.getRequest(url: url, timeoutInterval: 10)
     }
 }
 

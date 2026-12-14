@@ -73,14 +73,90 @@ extension GPTKImporter {
         try deploy(fromStore: store, intoLibraryFolder: WhiskyWineInstaller.libraryFolder)
     }
 
-    /// Deploys the stored payload if there is one and the runtime can execute it.
-    @discardableResult
-    public static func deployStoredPayloadIfCapable() -> Bool {
-        guard isRuntimeGPTKCapable() else { return false }
-        return deployStoredPayloadIfPresent(
+    /// 校验存储库并在运行时支持且未部署时完成部署（不覆盖手放负载），返回最终校验结论
+    public static func verifyAndDeployStoredPayloadIfMissing() -> GPTKStoreVerdict? {
+        verifyAndDeployStoredPayloadIfMissing(
             fromStore: storeFolder,
             intoLibraryFolder: WhiskyWineInstaller.libraryFolder,
             isAppleSigned: isAppleSigned(_:identifier:)
+        ).verdict
+    }
+
+    static func verifyAndDeployStoredPayloadIfMissing(
+        fromStore store: URL,
+        intoLibraryFolder folder: URL,
+        isAppleSigned: (_ code: URL, _ identifier: String) -> Bool
+    ) -> (verdict: GPTKStoreVerdict?, didDeploy: Bool) {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
+        let verdict = verifyStoredPayload(inStore: store, libraryFolder: folder, isAppleSigned: isAppleSigned)
+        guard verdict == .verified,
+              storedRecord(inStore: store) != nil,
+              isRuntimeGPTKCapable(inLibraryFolder: folder),
+              !WhiskyWineInstaller.isD3DMetalPresent(inLibraryFolder: folder),
+              !holdsHandPlacedPayload(inLibraryFolder: folder, usingStore: store) else {
+            return (verdict, false)
+        }
+        do {
+            try deploy(fromStore: store, intoLibraryFolder: folder)
+            return (verdict, true)
+        } catch {
+            logger.error("Deploying the stored GPTK payload failed: \(error.localizedDescription)")
+            return (verdict, false)
+        }
+    }
+
+    /// 启动时单次持锁维护已存储与已部署的 GPTK 负载（部署缺失负载、补齐桥接与占位符）
+    public static func maintainDeploymentOnLaunch(bottles: [URL]) {
+        maintainDeploymentOnLaunch(
+            bottles: bottles,
+            inLibraryFolder: WhiskyWineInstaller.libraryFolder,
+            usingStore: storeFolder,
+            isAppleSigned: isAppleSigned(_:identifier:)
+        )
+    }
+
+    static func maintainDeploymentOnLaunch(
+        bottles: [URL],
+        inLibraryFolder folder: URL,
+        usingStore store: URL,
+        isAppleSigned: (_ code: URL, _ identifier: String) -> Bool
+    ) {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
+        let (_, didDeploy) = verifyAndDeployStoredPayloadIfMissing(
+            fromStore: store,
+            intoLibraryFolder: folder,
+            isAppleSigned: isAppleSigned
+        )
+        if didDeploy {
+            // deploy() 已完成 MetalFX / NVAPI / Interposer 部署，此处仅补全各容器占位文件
+            if interposersSupport(payloadVersion: deployedPayloadVersion(inLibraryFolder: folder)) {
+                for bottle in bottles {
+                    seedInterposerPlaceholders(inBottle: bottle, fromLibraryFolder: folder)
+                }
+            }
+            return
+        }
+        guard isDeployed(inLibraryFolder: folder) else { return }
+        let storeDeployed = isStorePayloadDeployed(inLibraryFolder: folder, usingStore: store)
+        if storeDeployed {
+            do {
+                try installMetalFXBridge(intoLibraryFolder: folder, usingStore: store)
+            } catch {
+                logger.error("Installing the MetalFX bridge failed: \(error.localizedDescription)")
+            }
+            do {
+                try installNVAPIBridge(intoLibraryFolder: folder, usingStore: store)
+            } catch {
+                logger.error("Installing Apple's NVAPI failed: \(error.localizedDescription)")
+            }
+        }
+        reconcileInterposers(
+            bottles: bottles,
+            inLibraryFolder: folder,
+            usingStore: store,
+            storeDeployed: storeDeployed
         )
     }
 
@@ -227,8 +303,9 @@ extension GPTKImporter {
         }
         try fileManager.copyItem(at: storeLib.appending(path: "external"), to: externalDest)
         try installMetalFXBridge(intoLibraryFolder: folder, usingStore: store)
+        let payloadVersion = deployedPayloadVersion(inLibraryFolder: folder)
         for interposer in interposers {
-            try install(interposer, intoLibraryFolder: folder)
+            try install(interposer, intoLibraryFolder: folder, deployedVersion: payloadVersion)
         }
         try installNVAPIBridge(intoLibraryFolder: folder, usingStore: store)
         logger.info("Deployed GPTK payload into the runtime tree")

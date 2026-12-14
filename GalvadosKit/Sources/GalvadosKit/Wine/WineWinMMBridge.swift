@@ -177,7 +177,7 @@ enum WineWinMMBridge {
         for entry in entries where entry.lastPathComponent.lowercased() == targetModuleName {
             let values = try? entry.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey])
             guard values?.isRegularFile == true else { continue }
-            guard isNativeWinMMDLL(entry), !hasMarker(bridgeMarker, at: entry) else { continue }
+            guard isNativeWinMMDLL(entry, excludingMarker: bridgeMarker) else { continue }
             return true
         }
         return false
@@ -254,12 +254,17 @@ enum WineWinMMBridge {
     }
 
     private static func isWinMMEntryName(_ name: String) -> Bool {
-        let basename = name.lowercased().split(whereSeparator: { $0 == "\\" || $0 == "/" }).last
-        return basename == "winmm" || basename == "*winmm"
-            || basename == Substring(targetModuleName) || basename == "*winmm.dll"
+        matchesOverride(name, module: "winmm")
     }
 
     // MARK: - 容器部署
+
+    private static func hasMarker(_ marker: Data, in data: Data) -> Bool {
+        let end = bridgeMarkerOffset + marker.count
+        guard data.count >= end else { return false }
+        let start = data.startIndex.advanced(by: bridgeMarkerOffset)
+        return data[start..<start.advanced(by: marker.count)] == marker
+    }
 
     private static func hasMarker(_ marker: Data, at url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
@@ -268,14 +273,20 @@ enum WineWinMMBridge {
         return (try? handle.read(upToCount: marker.count)) == marker
     }
 
-    private static func isNativeWinMMDLL(_ url: URL) -> Bool {
+    private static func isNativeWinMMDLL(_ url: URL, excludingMarker: Data? = nil) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         do {
-            guard let dos = try handle.read(upToCount: 0x50),
+            // 单次读取前 0x60 字节同时覆盖 DOS 头、builtin marker 与自有桥接标记
+            let readCount = excludingMarker.map { max(0x50, bridgeMarkerOffset + $0.count) } ?? 0x50
+            guard let dos = try handle.read(upToCount: readCount),
+                  dos.count >= 0x50,
                   try readUInt16(dos, at: 0) == 0x5A4D,
                   !hasBuiltinMarker(in: dos)
             else { return false }
+            if let excludingMarker, hasMarker(excludingMarker, in: dos) {
+                return false
+            }
             let pe = try readUInt32(dos, at: 0x3C)
             guard pe >= 0x50 else { return false }
             try handle.seek(toOffset: UInt64(pe))
@@ -446,10 +457,12 @@ enum WineWinMMBridge {
 
     private static func readManagedFile(_ url: URL, marker: Data, allowBuiltin: Bool = false) throws -> Data? {
         guard let type = try itemType(at: url) else { return nil }
-        guard type == .typeRegular,
-              hasMarker(marker, at: url) || (allowBuiltin && Wine.carriesBuiltinMarker(url))
-        else { throw BridgeError.unsafePath(url.lastPathComponent) }
-        return try Data(contentsOf: url)
+        guard type == .typeRegular else { throw BridgeError.unsafePath(url.lastPathComponent) }
+        let data = try Data(contentsOf: url)
+        guard hasMarker(marker, in: data) || (allowBuiltin && hasBuiltinMarker(in: data)) else {
+            throw BridgeError.unsafePath(url.lastPathComponent)
+        }
+        return data
     }
 
     private static func stage(_ data: Data, replacing previous: Data?, at destination: URL) throws -> URL? {

@@ -109,8 +109,12 @@ public enum GameMetadataService {
 
     /// 从可执行文件提取多维线索并渐进式模糊搜索，按系统语言优先合并结果
     public static func autoRecognize(fileURL: URL) async -> AutoRecognitionResult {
+        await autoRecognize(extracted: GameMetadataExtractor.extractQuery(from: fileURL))
+    }
+
+    /// 基于预先提取的游戏线索执行多源渐进搜索与自动识别，避免重复解析可执行文件
+    public static func autoRecognize(extracted: ExtractedGameQuery) async -> AutoRecognitionResult {
         let language = PreferredMetadataLanguage.current()
-        let extracted = GameMetadataExtractor.extractQuery(from: fileURL)
 
         var allCandidates: [GameMetadataCandidate] = []
         var seenIds = Set<String>()
@@ -128,8 +132,16 @@ public enum GameMetadataService {
             for item in initial where seenIds.insert(item.id).inserted { allCandidates.append(item) }
         }
 
-        for query in extracted.queries.prefix(3) where allCandidates.isEmpty ||
-            bestScore(for: allCandidates, queries: extracted.queries) < 0.72 {
+        for query in extracted.queries.prefix(3) {
+            let hasExactPinHit = (extracted.steamAppId.map { appId in
+                allCandidates.contains { $0.metadata.source == .steam && $0.metadata.externalId == appId }
+            } ?? false) || (extracted.dlsiteId.map { dlId in
+                allCandidates.contains { $0.metadata.source == .dlsite && $0.metadata.externalId == dlId }
+            } ?? false)
+            if hasExactPinHit { break }
+            guard allCandidates.isEmpty || bestScore(for: allCandidates, queries: extracted.queries) < 0.72 else {
+                break
+            }
             let normalized = GameMetadataExtractor.normalizeForMatch(query)
             guard searchedQueries.insert(normalized).inserted else { continue }
             usedQuery = query
@@ -156,7 +168,7 @@ public enum GameMetadataService {
         let initialMerged = mergeMatchingCandidates(anchor: bestAnchor, candidates: ranked, language: language)
         var merged = initialMerged
         if needsLocalizationEnrichment(initialMerged, language: language) {
-            let anchorName = nonEmpty(initialMerged.localizedName) ?? bestAnchor.displayName
+            let anchorName = initialMerged.localizedName.trimmedNonEmpty ?? bestAnchor.displayName
             let anchorCandidate = GameMetadataCandidate(
                 id: bestAnchor.id,
                 displayName: anchorName,
@@ -167,8 +179,8 @@ public enum GameMetadataService {
             merged = enriched.metadata
         }
 
-        let displayName = nonEmpty(merged.localizedName)
-            ?? nonEmpty(merged.originalName)
+        let displayName = merged.localizedName.trimmedNonEmpty
+            ?? merged.originalName.trimmedNonEmpty
             ?? extracted.fallbackName
 
         return AutoRecognitionResult(
@@ -194,7 +206,12 @@ public enum GameMetadataService {
             candidate.metadata.originalName,
             candidate.displayName
         ])
-        let steamExactAppId = candidate.metadata.source == .steam ? nonEmpty(candidate.metadata.externalId) : nil
+        let steamExactAppId = candidate.metadata.source == .steam ? candidate.metadata.externalId.trimmedNonEmpty : nil
+        // 若 Steam 搜索列表已拉取过完整详情（非极简占位项），不再重复请求相同 AppID
+        let shouldFetchSteamDetails = steamExactAppId != nil
+            && candidate.aliases.isEmpty
+            && candidate.metadata.developer == nil
+            && candidate.metadata.releaseDate == nil
         guard !queries.isEmpty || steamExactAppId != nil else { return candidate }
 
         let vndbId = candidate.metadata.source == .vndb ? candidate.metadata.externalId : nil
@@ -203,7 +220,7 @@ public enum GameMetadataService {
 
         if language.isChinese || language.isJapanese {
             async let steamExactTask: GameMetadataCandidate? = {
-                guard let steamExactAppId else { return nil }
+                guard shouldFetchSteamDetails, let steamExactAppId else { return nil }
                 return await GameMetadataSteamSource.fetchByAppId(steamExactAppId, language: language)
             }()
             async let nextmoeHit = queries.isEmpty ? nil : GameMetadataNextmoeSource.findMatchingWork(
@@ -261,11 +278,11 @@ public enum GameMetadataService {
                 forVndbId: vndbId, queries: queries, language: language
             )
             async let steamTask: [GameMetadataCandidate] = {
-                if let steamExactAppId,
+                if shouldFetchSteamDetails, let steamExactAppId,
                    let exact = await GameMetadataSteamSource.fetchByAppId(steamExactAppId, language: language) {
                     return [exact]
                 }
-                guard let primaryQuery = queries.first else { return [] }
+                guard steamExactAppId == nil, let primaryQuery = queries.first else { return [] }
                 return await GameMetadataSteamSource.search(query: primaryQuery, language: language, limit: 2)
             }()
 
@@ -293,7 +310,7 @@ public enum GameMetadataService {
         from merged: GameMetadata,
         base: GameMetadataCandidate
     ) -> GameMetadataCandidate {
-        let bestDisplay = nonEmpty(merged.localizedName) ?? base.displayName
+        let bestDisplay = merged.localizedName.trimmedNonEmpty ?? base.displayName
         return GameMetadataCandidate(
             id: base.id,
             displayName: bestDisplay,
@@ -309,7 +326,7 @@ public enum GameMetadataService {
         _ metadata: GameMetadata,
         language: PreferredMetadataLanguage = .current()
     ) -> Bool {
-        guard let summary = nonEmpty(metadata.summary) else { return true }
+        guard let summary = metadata.summary.trimmedNonEmpty else { return true }
         if !GameMetadataExtractor.matchesPreferredLanguage(
             summary,
             language: language,
@@ -318,7 +335,7 @@ public enum GameMetadataService {
             return true
         }
         if metadata.source == .vndb, GameMetadataExtractor.titleRequiresNonLatinScript(for: language) {
-            let titleCandidate = nonEmpty(metadata.localizedName) ?? nonEmpty(metadata.chineseName)
+            let titleCandidate = metadata.localizedName.trimmedNonEmpty ?? metadata.chineseName.trimmedNonEmpty
             guard let titleCandidate,
                   GameMetadataExtractor.matchesPreferredLanguage(
                       titleCandidate,
@@ -343,9 +360,12 @@ public enum GameMetadataService {
             },
             uniquingKeysWith: { first, _ in first }
         )
+        // 预计算每个候选是否需要补全及提取去重标题，避免嵌套循环重复运行 NLLanguageRecognizer 与重复构造标题列表
+        let needsEnrichment = candidates.map { needsLocalizationEnrichment($0.metadata, language: language) }
+        let titlesByIndex = candidates.map(candidateTitles)
 
-        return candidates.map { candidate in
-            guard needsLocalizationEnrichment(candidate.metadata, language: language) else {
+        return candidates.enumerated().map { idx, candidate in
+            guard needsEnrichment[idx] else {
                 return candidate
             }
             var matchedPool: [GameMetadataCandidate] = [candidate]
@@ -356,9 +376,13 @@ public enum GameMetadataService {
                 matchedPool.append(refKun)
                 verifiedIDs.insert(refKun.id)
             }
-            for other in candidates where other.id != candidate.id
-                && (!needsLocalizationEnrichment(other.metadata, language: language) || other.metadata.source != .vndb) {
-                if isSameGame(candidate, other) { matchedPool.append(other) }
+            let anchorTitles = titlesByIndex[idx]
+            for (otherIdx, other) in candidates.enumerated() where other.id != candidate.id
+                && (!needsEnrichment[otherIdx] || other.metadata.source != .vndb) {
+                if hasMatchingTitle(anchorTitles, titlesByIndex[otherIdx]) {
+                    matchedPool.append(other)
+                    verifiedIDs.insert(other.id)
+                }
             }
             guard matchedPool.count > 1 else { return candidate }
             let merged = mergeMatchingCandidates(
@@ -369,7 +393,7 @@ public enum GameMetadataService {
             )
             return GameMetadataCandidate(
                 id: candidate.id,
-                displayName: nonEmpty(merged.localizedName) ?? candidate.displayName,
+                displayName: merged.localizedName.trimmedNonEmpty ?? candidate.displayName,
                 metadata: merged,
                 aliases: candidate.aliases
             )
@@ -434,13 +458,20 @@ public enum GameMetadataService {
     }
 
     private static func candidateTitles(_ candidate: GameMetadataCandidate) -> [String] {
-        let base = [
+        var seen = Set<String>()
+        var result: [String] = []
+        let raw = [
             candidate.displayName,
             candidate.metadata.localizedName,
             candidate.metadata.originalName,
             candidate.metadata.chineseName
-        ].compactMap { $0 }
-        return base + candidate.aliases
+        ].compactMap { $0 } + candidate.aliases
+        for item in raw {
+            if let valid = item.trimmedNonEmpty, seen.insert(valid).inserted {
+                result.append(valid)
+            }
+        }
+        return result
     }
 
     /// 仅从同一作品（与锚点标题高度相似或外部 ID 精确关联）的候选中按系统语言优先补全缺失字段
@@ -491,7 +522,7 @@ public enum GameMetadataService {
         anchor: GameMetadataCandidate,
         language: PreferredMetadataLanguage
     ) -> String {
-        let names = metas.compactMap { nonEmpty($0.localizedName) }
+        let names = metas.compactMap { $0.localizedName.trimmedNonEmpty }
         if let strictMatch = names.first(where: {
             GameMetadataExtractor.matchesPreferredLanguage(
                 $0,
@@ -501,7 +532,7 @@ public enum GameMetadataService {
         }) {
             return strictMatch
         }
-        if let fallbackMatch = names.first(where: {
+        if language.isChinese, let fallbackMatch = names.first(where: {
             GameMetadataExtractor.matchesPreferredLanguage(
                 $0,
                 language: language,
@@ -517,7 +548,7 @@ public enum GameMetadataService {
         from metas: [GameMetadata],
         language: PreferredMetadataLanguage
     ) -> String? {
-        let summaries = metas.compactMap { nonEmpty($0.summary) }
+        let summaries = metas.compactMap { $0.summary.trimmedNonEmpty }
         if let strictMatch = summaries.first(where: {
             GameMetadataExtractor.matchesPreferredLanguage(
                 $0,
@@ -527,7 +558,7 @@ public enum GameMetadataService {
         }) {
             return strictMatch
         }
-        if let fallbackMatch = summaries.first(where: {
+        if language.isChinese, let fallbackMatch = summaries.first(where: {
             GameMetadataExtractor.matchesPreferredLanguage(
                 $0,
                 language: language,
@@ -539,15 +570,17 @@ public enum GameMetadataService {
         return firstNonEmpty(metas.map(\.summary))
     }
 
-    private static func isSameGame(_ anchor: GameMetadataCandidate, _ other: GameMetadataCandidate) -> Bool {
-        let titlesA = candidateTitles(anchor)
-        let titlesB = candidateTitles(other)
+    private static func hasMatchingTitle(_ titlesA: [String], _ titlesB: [String]) -> Bool {
         for titleA in titlesA {
             for titleB in titlesB where GameMetadataExtractor.fuzzySimilarity(titleA, titleB) >= 0.65 {
                 return true
             }
         }
         return false
+    }
+
+    private static func isSameGame(_ anchor: GameMetadataCandidate, _ other: GameMetadataCandidate) -> Bool {
+        hasMatchingTitle(candidateTitles(anchor), candidateTitles(other))
     }
 
     private static func orderedSources(for language: PreferredMetadataLanguage) -> [MetadataSource] {
@@ -600,7 +633,7 @@ public enum GameMetadataService {
         var seen = Set<String>()
         var result: [String] = []
         for value in values {
-            if let valid = nonEmpty(value), seen.insert(valid.lowercased()).inserted {
+            if let valid = value.trimmedNonEmpty, seen.insert(valid.lowercased()).inserted {
                 result.append(valid)
             }
         }
@@ -609,16 +642,8 @@ public enum GameMetadataService {
 
     private static func firstNonEmpty(_ values: [String?]) -> String? {
         for value in values {
-            if let valid = nonEmpty(value) { return valid }
+            if let valid = value.trimmedNonEmpty { return valid }
         }
         return nil
-    }
-
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
     }
 }

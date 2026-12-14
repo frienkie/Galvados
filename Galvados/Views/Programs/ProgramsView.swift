@@ -27,6 +27,8 @@ struct ProgramsView: View {
     @Binding var path: NavigationPath
     @State private var sortedPrograms: [Program] = []
     @State private var searchText = ""
+    @State private var blocklistTask: Task<Void, Never>?
+    @State private var programsTask: Task<Void, Never>?
 
     @AppStorage("areProgramsExpanded") private var areProgramsExpanded = true
     @AppStorage("isBlocklistExpanded") private var isBlocklistExpanded = false
@@ -50,16 +52,17 @@ struct ProgramsView: View {
             Section("program.title", isExpanded: $areProgramsExpanded) {
                 List(searchResults, id: \.self, selection: $selectedPrograms) { program in
                     ProgramItemView(
-                        bottle: bottle, program: program, path: $path
+                        program: program, path: $path
                     )
                     .contextMenu {
-                        let selectedPrograms = selectedSearchedPrograms
-                        if selectedPrograms.contains(program) && selectedPrograms.count > 1 {
+                        let currentSelected = selectedSearchedPrograms
+                        if currentSelected.contains(program) && currentSelected.count > 1 {
                             Button("program.add.selected.blocklist", systemImage: "hand.raised") {
-                                for item in selectedPrograms where !bottle.settings.blocklist.contains(item.url) {
-                                    bottle.settings.blocklist.append(item.url)
+                                let existing = Set(bottle.settings.blocklist)
+                                let additions = currentSelected.map(\.url).filter { !existing.contains($0) }
+                                if !additions.isEmpty {
+                                    bottle.settings.blocklist.append(contentsOf: additions)
                                 }
-                                blocklist = bottle.settings.blocklist
                             }
                             .labelStyle(.titleAndIcon)
                         } else {
@@ -70,7 +73,6 @@ struct ProgramsView: View {
                                     if !bottle.settings.blocklist.contains(program.url) {
                                         bottle.settings.blocklist.append(program.url)
                                     }
-                                    blocklist = bottle.settings.blocklist
                                 }
                                 .labelStyle(.titleAndIcon)
                             }
@@ -78,7 +80,6 @@ struct ProgramsView: View {
                     }
                 }
             }
-            .animation(.whiskyDefault, value: sortedPrograms)
 
             Section("program.blocklist", isExpanded: $isBlocklistExpanded) {
                 List(searchedBlocklists, id: \.self, selection: $selectedBlockitems) { blockedUrl in
@@ -89,14 +90,12 @@ struct ProgramsView: View {
                         if selectedBlockitems.contains(blockedUrl) {
                             Button("program.remove.selected.blocklist", systemImage: "hand.raised") {
                                 bottle.settings.blocklist.removeAll(where: { selectedBlockitems.contains($0) })
-                                blocklist = bottle.settings.blocklist
                             }
                             .labelStyle(.titleAndIcon)
                             .symbolVariant(.slash)
                         } else {
                             Button("program.remove.blocklist", systemImage: "hand.raised") {
                                 bottle.settings.blocklist.removeAll(where: { $0 == blockedUrl })
-                                blocklist = bottle.settings.blocklist
                             }
                             .labelStyle(.titleAndIcon)
                             .symbolVariant(.slash)
@@ -116,46 +115,60 @@ struct ProgramsView: View {
         .onAppear {
             loadData()
         }
-        .onChange(of: bottle.settings) {
-            loadData()
+        .onChange(of: bottle.settings.blocklist) {
+            loadBlocklist()
+        }
+        .onChange(of: bottle.settings.pins) {
+            loadPrograms()
         }
         .onChange(of: bottle.programs) {
             loadPrograms()
+        }
+        .onDisappear {
+            blocklistTask?.cancel()
+            programsTask?.cancel()
         }
     }
 
     private func loadData() {
         loadPrograms()
+        loadBlocklist()
+    }
+
+    private func loadBlocklist() {
+        blocklistTask?.cancel()
         let rawBlocklist = bottle.settings.blocklist
-        Task.detached(priority: .utility) {
-            let existing = rawBlocklist.filter {
-                FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
-            }
-            await MainActor.run {
-                blocklist = existing
-            }
+        blocklistTask = Task {
+            let existing = await Task.detached(priority: .utility) {
+                rawBlocklist.filter {
+                    FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            blocklist = existing
         }
     }
 
     private func loadPrograms() {
+        programsTask?.cancel()
         let candidatePrograms = bottle.programs
-        Task.detached(priority: .utility) {
-            let existing = candidatePrograms.filter {
-                FileManager.default.fileExists(atPath: $0.url.path(percentEncoded: false))
-            }
-            let sorted = [
-                existing.pinned.sorted { $0.name < $1.name },
-                existing.unpinned.sorted { $0.name < $1.name }
-            ].flatMap { $0 }
-            await MainActor.run {
-                sortedPrograms = sorted
-            }
+        programsTask = Task {
+            let sorted = await Task.detached(priority: .utility) {
+                let existing = candidatePrograms.filter {
+                    FileManager.default.fileExists(atPath: $0.url.path(percentEncoded: false))
+                }
+                return [
+                    existing.pinned.sorted { $0.name < $1.name },
+                    existing.unpinned.sorted { $0.name < $1.name }
+                ].flatMap { $0 }
+            }.value
+            guard !Task.isCancelled else { return }
+            sortedPrograms = sorted
         }
     }
 }
 
 struct ProgramItemView: View {
-    @ObservedObject var bottle: Bottle
     @ObservedObject var program: Program
     @Binding var path: NavigationPath
     @State private var showButtons = false

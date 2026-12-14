@@ -33,13 +33,20 @@ struct Key: Identifiable, Equatable {
     var value: String
 }
 
+@MainActor
+final class EnvironmentFlushHandle {
+    var flush: (() -> Void)?
+}
+
 struct EnvironmentArgView: View {
     @ObservedObject var program: Program
     @Binding var isExpanded: Bool
+    var flushHandle: EnvironmentFlushHandle?
 
     @FocusState var focus: Focusable?
     @State private var environmentKeys: [Key] = []
     @State private var movedToIllegalKey = false
+    @State private var syncTask: Task<Void, Never>?
 
     var body: some View {
         Section(isExpanded: $isExpanded) {
@@ -49,22 +56,24 @@ struct EnvironmentArgView: View {
                     environmentKeys: $environmentKeys,
                     key: $key,
                     onSubmitValue: {
+                        syncEnvironmentKeysNow()
                         advanceFocusAfterValueSubmit(from: key.id)
                     }
                 )
             }
             .alternatingRowBackgrounds(.enabled)
             .onAppear {
+                flushHandle?.flush = { syncEnvironmentKeysNow() }
                 let keys = program.settings.environment.map { (key: String, value: String) in
                     Key(key: key, value: value)
                 }
                 environmentKeys = keys.sorted(by: { $0.key < $1.key })
             }
             .onChange(of: environmentKeys) {
-                syncEnvironmentKeys()
+                scheduleSyncEnvironmentKeys()
             }
             .onDisappear {
-                syncEnvironmentKeys()
+                syncEnvironmentKeysNow()
             }
         } header: {
             HStack {
@@ -79,6 +88,7 @@ struct EnvironmentArgView: View {
             }
         }
         .onChange(of: focus) { oldValue, newValue in
+            syncEnvironmentKeysNow()
             switch oldValue {
             case .row(let id, _):
                 if let key = environmentKeys.first(where: { $0.id == id }) {
@@ -110,7 +120,18 @@ struct EnvironmentArgView: View {
         .animation(.default, value: environmentKeys)
     }
 
-    private func syncEnvironmentKeys() {
+    private func scheduleSyncEnvironmentKeys() {
+        syncTask?.cancel()
+        syncTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            syncEnvironmentKeysNow()
+        }
+    }
+
+    private func syncEnvironmentKeysNow() {
+        syncTask?.cancel()
+        syncTask = nil
         var updatedEnvironment: [String: String] = [:]
         for item in environmentKeys where !item.key.isEmpty {
             // 仅保留首个有效同名键，避免重复条目互相覆盖

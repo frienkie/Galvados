@@ -333,13 +333,9 @@ public enum WineBottleProvisioning {
     /// which simultaneously selects the Windows ANSI/OEM codepage (`CP936` GBK,
     /// `CP950` Big5, `CP932` Shift-JIS, `CP949`, or `CP1252`/UTF-8).
     public static func resolveLocale(
-        programLocale: Locales? = nil,
         bottle: Bottle,
         executableURL: URL? = nil
     ) -> String {
-        if let programLocale, programLocale != .auto {
-            return programLocale.localeIdentifier
-        }
         if bottle.settings.locale != .auto {
             return bottle.settings.locale.localeIdentifier
         }
@@ -557,14 +553,19 @@ public enum WineBottleProvisioning {
         }
     }
 
+    private static let simplifiedHanziMarkers = CharacterSet(
+        charactersIn: "们这为国华发开进动经现汉简设软体个击略"
+    )
+    private static let traditionalHanziMarkers = CharacterSet(
+        charactersIn: "們這為國華發開進動經現漢繁設軟體個擊檔"
+    )
+
     private static func containsSimplifiedSpecificHanzi(_ text: String) -> Bool {
-        let markers = CharacterSet(charactersIn: "们这为国华发开进动经现汉简设软体个击略")
-        return text.unicodeScalars.contains { markers.contains($0) }
+        text.unicodeScalars.contains { simplifiedHanziMarkers.contains($0) }
     }
 
     private static func containsTraditionalSpecificHanzi(_ text: String) -> Bool {
-        let markers = CharacterSet(charactersIn: "們這為國華發開進動經現漢繁設軟體個擊檔")
-        return text.unicodeScalars.contains { markers.contains($0) }
+        text.unicodeScalars.contains { traditionalHanziMarkers.contains($0) }
     }
 
     private static func systemDefaultLocale() -> String {

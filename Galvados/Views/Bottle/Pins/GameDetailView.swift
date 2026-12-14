@@ -32,6 +32,7 @@ struct GameDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showEditSheet = false
     @State private var showRemoveConfirm = false
+    @State private var localCoverImage: NSImage?
     @State private var peIcon: Image?
 
     init(
@@ -51,25 +52,27 @@ struct GameDetailView: View {
         bottle.settings.pins.first(where: { $0.url == entry.program.url }) ?? entry.pin
     }
 
-    private var metadata: GameMetadata? {
-        currentPin.metadata
-    }
-
     var body: some View {
+        let pin = currentPin
+        let meta = pin.metadata
+        let candidateCoverURL = bottle.localCoverCandidateURL(for: pin)
+        let displayedLocalImage = candidateCoverURL.flatMap { CoverImageCache.cachedImage(for: $0) }
+            ?? (candidateCoverURL != nil ? localCoverImage : nil)
+
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                headerSection
+                headerSection(pin: pin, meta: meta, localImage: displayedLocalImage)
                 Divider()
-                summarySection
+                summarySection(meta: meta)
             }
             .padding(24)
         }
-        .navigationTitle(currentPin.name)
+        .navigationTitle(pin.name)
         .sheet(isPresented: $showEditSheet) {
             PinCreationView(
                 bottle: bottle,
                 allBottles: allBottles,
-                editingEntry: PinnedEntry(bottle: bottle, pin: currentPin, program: entry.program)
+                editingEntry: PinnedEntry(bottle: bottle, pin: pin, program: entry.program)
             )
         }
         .confirmationDialog("library.remove.confirmTitle", isPresented: $showRemoveConfirm) {
@@ -82,27 +85,24 @@ struct GameDetailView: View {
         } message: {
             Text("library.remove.confirmMessage")
         }
-        .task {
-            let targetProgram = entry.program
-            let task = Task.detached(priority: .utility) {
-                guard let peFile = targetProgram.peFile,
-                      let image = peFile.bestIcon(),
-                      image.isValid else {
-                    return nil as Image?
-                }
-                return Image(nsImage: image)
+        .task(id: candidateCoverURL) {
+            guard let candidateCoverURL else {
+                localCoverImage = nil
+                return
             }
-            self.peIcon = await task.value
+            let loaded = await CoverImageCache.loadImage(for: candidateCoverURL)
+            guard !Task.isCancelled else { return }
+            localCoverImage = loaded
         }
     }
 
-    private var headerSection: some View {
+    private func headerSection(pin: PinnedProgram, meta: GameMetadata?, localImage: NSImage?) -> some View {
         HStack(alignment: .top, spacing: 24) {
             VStack(spacing: 10) {
                 Color.clear
                     .frame(width: 210, height: 280)
                     .overlay {
-                        coverPoster
+                        coverPoster(localImage: localImage, meta: meta)
                     }
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -110,31 +110,31 @@ struct GameDetailView: View {
                     .shadow(color: .black.opacity(0.22), radius: 10, y: 5)
 
                 Button("detail.changeCover") {
-                    chooseLocalCover()
+                    chooseLocalCover(for: pin)
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
             }
 
             VStack(alignment: .leading, spacing: 16) {
-                titleBlock
+                titleBlock(pin: pin, meta: meta)
                 actionButtonsRow
-                metadataGrid
-                tagsBlock
+                metadataGrid(meta: meta)
+                tagsBlock(meta: meta)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var titleBlock: some View {
+    private func titleBlock(pin: PinnedProgram, meta: GameMetadata?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(currentPin.name)
+            Text(pin.name)
                 .font(.largeTitle.bold())
                 .textSelection(.enabled)
 
-            if let original = metadata?.originalName,
+            if let original = meta?.originalName,
                !original.isEmpty,
-               original != currentPin.name {
+               original != pin.name {
                 Text(original)
                     .font(.title3)
                     .foregroundStyle(.secondary)
@@ -191,29 +191,29 @@ struct GameDetailView: View {
         }
     }
 
-    private var metadataGrid: some View {
+    private func metadataGrid(meta: GameMetadata?) -> some View {
         LazyVGrid(
             columns: [GridItem(.adaptive(minimum: 150, maximum: 220), alignment: .leading)],
             alignment: .leading,
             spacing: 12
         ) {
             infoCell(label: "detail.container", value: bottle.settings.name)
-            sourceCell
-            infoCell(label: "detail.developer", value: metadata?.developer)
-            infoCell(label: "detail.releaseDate", value: metadata?.releaseDate)
-            if let score = metadata?.score, score > 0 {
+            sourceCell(meta: meta)
+            infoCell(label: "detail.developer", value: meta?.developer)
+            infoCell(label: "detail.releaseDate", value: meta?.releaseDate)
+            if let score = meta?.score, score > 0 {
                 infoCell(label: "detail.score", value: String(format: "%.2f", score))
             }
         }
     }
 
     @ViewBuilder
-    private var sourceCell: some View {
+    private func sourceCell(meta: GameMetadata?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("detail.source")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            if let meta = metadata {
+            if let meta {
                 if let extId = meta.externalId, let extURL = meta.source.externalURL(for: extId) {
                     Link(destination: extURL) {
                         Label(meta.source.displayName, systemImage: "arrow.up.right.square")
@@ -238,8 +238,8 @@ struct GameDetailView: View {
     }
 
     @ViewBuilder
-    private var tagsBlock: some View {
-        if let tags = metadata?.tags, !tags.isEmpty {
+    private func tagsBlock(meta: GameMetadata?) -> some View {
+        if let tags = meta?.tags, !tags.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("detail.tags")
                     .font(.caption.weight(.semibold))
@@ -258,12 +258,12 @@ struct GameDetailView: View {
         }
     }
 
-    private var summarySection: some View {
+    private func summarySection(meta: GameMetadata?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("detail.summary")
                 .font(.title3.bold())
 
-            if let summary = metadata?.summary, !summary.isEmpty {
+            if let summary = meta?.summary, !summary.isEmpty {
                 Text(summary)
                     .font(.body)
                     .lineSpacing(5)
@@ -286,25 +286,38 @@ struct GameDetailView: View {
     }
 
     @ViewBuilder
-    private var coverPoster: some View {
-        if let localURL = bottle.localCoverURL(for: currentPin),
-           let nsImage = CoverImageCache.image(for: localURL) {
-            Image(nsImage: nsImage)
+    private func coverPoster(localImage: NSImage?, meta: GameMetadata?) -> some View {
+        if let localImage {
+            Image(nsImage: localImage)
                 .resizable()
                 .scaledToFill()
-        } else if let remoteStr = metadata?.coverURL, let remoteURL = URL(string: remoteStr) {
+        } else if let remoteStr = meta?.coverURL, let remoteURL = URL(string: remoteStr) {
             AsyncImage(url: remoteURL) { phase in
                 switch phase {
                 case let .success(loaded):
                     loaded
                         .resizable()
                         .scaledToFill()
+                case .empty:
+                    loadingRemoteCover
                 default:
                     fallbackCover
                 }
             }
         } else {
             fallbackCover
+        }
+    }
+
+    private var loadingRemoteCover: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color.accentColor.opacity(0.24), Color.secondary.opacity(0.16)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            ProgressView()
+                .controlSize(.regular)
         }
     }
 
@@ -326,9 +339,25 @@ struct GameDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .task {
+            guard peIcon == nil else { return }
+            let targetProgram = entry.program
+            let loadedIcon = await Task.detached(priority: .utility) { () -> NSImage? in
+                guard let peFile = targetProgram.peFile,
+                      let image = peFile.bestIcon(),
+                      image.isValid else {
+                    return nil
+                }
+                return image
+            }.value
+            guard !Task.isCancelled else { return }
+            if let loadedIcon {
+                self.peIcon = Image(nsImage: loadedIcon)
+            }
+        }
     }
 
-    private func chooseLocalCover() {
+    private func chooseLocalCover(for pin: PinnedProgram) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -336,15 +365,27 @@ struct GameDetailView: View {
         panel.allowedContentTypes = [.image]
         panel.begin { result in
             guard result == .OK, let imageURL = panel.urls.first else { return }
-            guard let savedFileName = GameMetadataExtractor.cacheLocalCoverImage(
-                from: imageURL,
-                into: bottle
-            ) else {
-                return
+            let oldCoverURL = bottle.localCoverCandidateURL(for: pin)
+            let baseMeta = pin.metadata ?? GameMetadata(source: .custom)
+            let pinName = pin.name
+            let targetBottle = bottle
+            let programURL = entry.program.url
+            Task.detached(priority: .userInitiated) {
+                guard let savedFileName = GameMetadataExtractor.cacheLocalCoverImage(
+                    from: imageURL,
+                    into: targetBottle
+                ) else {
+                    return
+                }
+                await MainActor.run {
+                    if let oldCoverURL {
+                        CoverImageCache.invalidate(for: oldCoverURL)
+                    }
+                    var updatedMeta = baseMeta
+                    updatedMeta.localCoverFileName = savedFileName
+                    targetBottle.updatePin(at: programURL, name: pinName, metadata: updatedMeta)
+                }
             }
-            var updatedMeta = metadata ?? GameMetadata(source: .custom)
-            updatedMeta.localCoverFileName = savedFileName
-            bottle.updatePin(at: entry.program.url, name: currentPin.name, metadata: updatedMeta)
         }
     }
 }

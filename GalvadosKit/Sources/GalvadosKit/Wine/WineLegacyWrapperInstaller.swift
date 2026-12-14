@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import os
@@ -73,38 +72,56 @@ public enum WineLegacyWrapperInstaller {
         let values = try executable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard executable.pathExtension.lowercased() == "exe",
               values.isRegularFile == true, values.isSymbolicLink != true else { return .noMatch }
-        let existing = try WineLegacyGraphicsCompatibility.nativeDLLOverrides(for: executable)
+        let directory = executable.deletingLastPathComponent()
+        // 单次列举游戏目录并复用到 wrapper 检测、静态导入扫描与冲突判断
+        let entries = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        )
+        var regularFileNames = Set<String>()
+        var allLowerNames = Set<String>()
+        var regularEntriesByLowerName: [String: URL] = [:]
+        for entry in entries {
+            let lowerName = entry.lastPathComponent.lowercased()
+            allLowerNames.insert(lowerName)
+            let entryValues = try? entry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            if entryValues?.isRegularFile == true, entryValues?.isSymbolicLink != true {
+                regularFileNames.insert(lowerName)
+                regularEntriesByLowerName[lowerName] = entry
+            }
+        }
+        let existing = WineLegacyGraphicsCompatibility.nativeDLLOverrides(fromRegularFileNames: regularFileNames)
         if !existing.isEmpty { return .installed }
         guard let pe = try? PEFile(url: executable), pe.architecture == .x32, pe.coffFileHeader.machine == 0x014c,
               let imports = try? pe.staticImports() else { return .noMatch }
-        let directory = executable.deletingLastPathComponent()
-        let combinedImports = try mergedStaticImports(from: imports.dllNames, in: directory)
+        let combinedImports = mergedStaticImports(
+            from: imports.dllNames,
+            regularEntriesByLowerName: regularEntriesByLowerName
+        )
         guard let plan = recommendation(machine: pe.coffFileHeader.machine, imports: combinedImports) else {
             return .noMatch
         }
-        try rejectExistingWrapperFiles(in: directory)
+        guard wrapperNames.isDisjoint(with: allLowerNames) else { throw Failure.filesConflict }
         guard plan.modules.allSatisfy({ WineWinMMBridge.allowsNativeFirst($0, in: overrides) }) else {
             throw Failure.incompatibleOverrides
         }
         return .install(plan)
     }
 
-    private static func mergedStaticImports(from rootImports: Set<String>, in directory: URL) throws -> Set<String> {
+    private static func mergedStaticImports(
+        from rootImports: Set<String>,
+        regularEntriesByLowerName: [String: URL]
+    ) -> Set<String> {
         // 若主程序自身已导入旧图形或新图形库，直接以主程序为准；否则进一步检查同目录直接静态导入的本地 x86 引擎 DLL
         guard rootImports.isDisjoint(with: legacyGraphics), rootImports.isDisjoint(with: newerGraphics) else {
             return rootImports
         }
-        let entries = try FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
-        )
         var combined = rootImports
-        for entry in entries {
-            let name = entry.lastPathComponent.lowercased()
-            guard name.hasSuffix(".dll"), !name.contains("\\"), !name.contains(":"),
-                  rootImports.contains(name) else { continue }
-            let values = try entry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            guard let pe = try? PEFile(url: entry), pe.architecture == .x32, pe.coffFileHeader.machine == 0x014c,
+        for importedName in rootImports where importedName.hasSuffix(".dll")
+            && !importedName.contains("\\") && !importedName.contains(":") {
+            guard let entry = regularEntriesByLowerName[importedName],
+                  let pe = try? PEFile(url: entry), pe.architecture == .x32, pe.coffFileHeader.machine == 0x014c,
                   let dependency = try? pe.staticImports() else { continue }
             combined.formUnion(dependency.dllNames)
         }
@@ -178,7 +195,7 @@ public enum WineLegacyWrapperInstaller {
             guard (info.st_mode & S_IFMT) == S_IFREG,
                   UInt64(info.st_dev) == expectedDevice, UInt64(info.st_ino) == expectedInode,
                   let data = try? Data(contentsOf: url),
-                  SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == String(parts[2]) else {
+                  data.sha256Hex == String(parts[2]) else {
                 throw Failure.managedFilesChanged
             }
             present.append(name)
@@ -197,7 +214,7 @@ public enum WineLegacyWrapperInstaller {
         lockDirectory: URL? = nil
     ) throws -> SharedSaveFileLock {
         let path = directory.standardizedFileURL.resolvingSymlinksInPath().path
-        let hash = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = path.sha256Hex
         let baseLockDirectory = lockDirectory
             ?? WhiskyWineInstaller.applicationFolder.appending(path: "Graphics Wrapper Locks")
         let lockURL = baseLockDirectory.appending(path: hash + ".lock")
@@ -244,7 +261,7 @@ public enum WineLegacyWrapperInstaller {
               try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize == asset.byteCount else {
             throw Failure.invalidDownload
         }
-        let hash = SHA256.hash(data: try Data(contentsOf: archive)).map { String(format: "%02x", $0) }.joined()
+        let hash = try Data(contentsOf: archive).sha256Hex
         guard hash == asset.sha256 else { throw Failure.invalidDownload }
         return try members.map { member in
             try Task.checkCancellation()
@@ -393,7 +410,7 @@ public enum WineLegacyWrapperInstaller {
             var info = stat()
             guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
                   let data = try? Data(contentsOf: url) else { throw Failure.managedFilesChanged }
-            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            let digest = data.sha256Hex
             return (file.name, "\(info.st_dev):\(info.st_ino):\(digest)")
         })
     }

@@ -83,11 +83,7 @@ struct GalvadosApp: App {
     static func updateGPTKPayloadIfNeeded(bottleURLs: [URL]) {
         Task.detached(priority: .background) {
             try? await Task.sleep(for: .milliseconds(1500))
-            GPTKImporter.verifyStoredPayload()
-            GPTKImporter.deployStoredPayloadIfMissing()
-            GPTKImporter.ensureMetalFXBridgeInstalled()
-            GPTKImporter.ensureNVAPIBridgeInstalled()
-            GPTKImporter.ensureVideoProcessorInstalled(bottles: bottleURLs)
+            GPTKImporter.maintainDeploymentOnLaunch(bottles: bottleURLs)
         }
     }
 

@@ -20,7 +20,28 @@ import Foundation
 import os.log
 import SemanticVersion
 
+extension Data {
+    func readLE<T: FixedWidthInteger>(_ type: T.Type, at offset: Int) -> T? {
+        let size = MemoryLayout<T>.size
+        guard offset >= 0, offset + size <= count else { return nil }
+        let start = startIndex.advanced(by: offset)
+        let slice = self[start..<start.advanced(by: size)]
+        return T(littleEndian: slice.withUnsafeBytes { $0.loadUnaligned(as: T.self) })
+    }
+}
+
 extension FileHandle {
+    func readBytes(atOffset offset: UInt64, count: Int) -> Data? {
+        guard count >= 0 else { return nil }
+        if count == 0 { return Data() }
+        do {
+            try self.seek(toOffset: offset)
+            return try self.read(upToCount: count)
+        } catch {
+            return nil
+        }
+    }
+
     func extract<T>(_ type: T.Type, offset: UInt64 = 0) -> T? {
         do {
             try self.seek(toOffset: offset)
@@ -83,11 +104,8 @@ extension FileHandle {
         header += "Metal HUD: \(bottle.settings.metalHud)\n"
         header += "Metal Trace: \(bottle.settings.metalTrace)\n\n"
 
-        if bottle.settings.dxvk {
-            header += "DXVK: \(bottle.settings.dxvk)\n"
-            header += "DXVK Async: \(bottle.settings.dxvkAsync)\n"
-            header += "DXVK HUD: \(bottle.settings.dxvkHud)\n\n"
-        }
+        header += "DXVK Async: \(bottle.settings.dxvkAsync)\n"
+        header += "DXVK HUD: \(bottle.settings.dxvkHud)\n\n"
 
         write(line: header)
     }

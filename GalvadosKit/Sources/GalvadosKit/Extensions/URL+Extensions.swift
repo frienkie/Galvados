@@ -16,17 +16,19 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import CryptoKit
 import Foundation
 
 extension String {
-    public var esc: String {
-        let esc = ["\\", "\"", "'", " ", "(", ")", "[", "]", "{", "}", "&", "|",
-                   ";", "<", ">", "`", "$", "!", "*", "?", "#", "~", "="]
-        var str = self
-        for char in esc {
-            str = str.replacingOccurrences(of: char, with: "\\" + char)
-        }
-        return str
+    /// 去除首尾空白，若为空字符串则返回 `nil`
+    public var trimmedNonEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// 计算字符串的 UTF-8 SHA-256 小写十六进制摘要
+    public var sha256Hex: String {
+        Data(utf8).sha256Hex
     }
 
     /// 使用 POSIX 单引号转义字符串，供传递给 shell 命令使用
@@ -60,10 +62,6 @@ extension String {
 }
 
 extension URL {
-    public var esc: String {
-        path.esc
-    }
-
     public func prettyPath() -> String {
         var prettyPath = path(percentEncoded: false)
         prettyPath = prettyPath
@@ -99,6 +97,29 @@ extension URL {
         let newPath = originalPath.replacingOccurrences(of: oldBottlePath,
                                                         with: newBottlePath)
         return URL(filePath: newPath)
+    }
+}
+
+extension Optional where Wrapped == String {
+    /// 去除首尾空白，若为 `nil` 或空字符串则返回 `nil`
+    public var trimmedNonEmpty: String? {
+        self?.trimmedNonEmpty
+    }
+}
+
+extension Data {
+    private static let sha256HexDigits = Array("0123456789abcdef".utf8)
+
+    /// 计算数据的 SHA-256 小写十六进制摘要
+    public var sha256Hex: String {
+        let digest = SHA256.hash(data: self)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(64)
+        for byte in digest {
+            bytes.append(Self.sha256HexDigits[Int(byte >> 4)])
+            bytes.append(Self.sha256HexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }
 

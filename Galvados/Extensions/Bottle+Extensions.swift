@@ -53,12 +53,6 @@ extension Bottle {
         }
     }
 
-    @discardableResult
-    func getStartMenuPrograms() -> [Program] {
-        let linkURLs = Self.scanStartMenuLinkURLs(in: url)
-        return Self.resolveStartMenuLinks(linkURLs, bottle: self)
-    }
-
     private nonisolated static func scanStartMenuLinkURLs(in bottleURL: URL) -> [URL] {
         let globalStartMenu = bottleURL
             .appending(path: "drive_c")
@@ -93,8 +87,9 @@ extension Bottle {
         return linkURLs.sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
     }
 
-    private static func resolveStartMenuLinks(_ linkURLs: [URL], bottle: Bottle) -> [Program] {
-        var startMenuPrograms: [Program] = []
+    private nonisolated static func resolveStartMenuLinkURLs(_ linkURLs: [URL], bottleURL: URL, bottle: Bottle) -> [URL] {
+        var resolvedURLs: [URL] = []
+        var seenURLs = Set<URL>()
         let fileManager = FileManager.default
         for link in linkURLs {
             do {
@@ -108,8 +103,8 @@ extension Bottle {
                     guard fileManager.fileExists(atPath: program.url.path(percentEncoded: false)) else {
                         continue
                     }
-                    if !startMenuPrograms.contains(where: { $0.url == program.url }) {
-                        startMenuPrograms.append(program)
+                    if seenURLs.insert(program.url).inserted {
+                        resolvedURLs.append(program.url)
                         try fileManager.removeItem(at: link)
                     }
                 }
@@ -117,7 +112,7 @@ extension Bottle {
                 print(error)
             }
         }
-        return startMenuPrograms
+        return resolvedURLs
     }
 
     private nonisolated static func scanInstalledExecutableURLs(in bottleURL: URL, blocklist: Set<URL>) -> [URL] {
@@ -137,31 +132,6 @@ extension Bottle {
         return urls
     }
 
-    func updateInstalledPrograms() {
-        let existingByURL = Dictionary(
-            self.programs.map { ($0.url, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let blocklist = Set(settings.blocklist)
-        let discoveredURLs = Self.scanInstalledExecutableURLs(in: url, blocklist: blocklist)
-        var programs: [Program] = []
-        var foundURLs: Set<URL> = []
-
-        for exeURL in discoveredURLs {
-            foundURLs.insert(exeURL)
-            programs.append(existingByURL[exeURL] ?? Program(url: exeURL, bottle: self))
-        }
-
-        // Add missing programs from pins
-        for pin in settings.pins {
-            guard let pinURL = pin.url, !foundURLs.contains(pinURL) else { continue }
-            foundURLs.insert(pinURL)
-            programs.append(existingByURL[pinURL] ?? Program(url: pinURL, bottle: self))
-        }
-
-        self.programs = programs.sorted { $0.name.lowercased() < $1.name.lowercased() }
-    }
-
     @MainActor
     func refreshProgramsInBackground(includeStartMenu: Bool = true) async {
         guard !BottleProgramScannerState.scanningURLs.contains(url) else { return }
@@ -170,45 +140,66 @@ extension Bottle {
 
         let bottleURL = self.url
         let blocklist = Set(self.settings.blocklist)
-        let discoveredURLs = await Task.detached(priority: .utility) {
-            Self.scanInstalledExecutableURLs(in: bottleURL, blocklist: blocklist)
-        }.value
-
+        let pinURLs = self.settings.pins.compactMap(\.url)
+        let pinnedSet = Set(pinURLs)
         let existingByURL = Dictionary(
             self.programs.map { ($0.url, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        var programs: [Program] = []
-        var foundURLs: Set<URL> = []
-        for exeURL in discoveredURLs {
-            foundURLs.insert(exeURL)
-            programs.append(existingByURL[exeURL] ?? Program(url: exeURL, bottle: self))
-        }
-        for pin in settings.pins {
-            guard let pinURL = pin.url, !foundURLs.contains(pinURL) else { continue }
-            foundURLs.insert(pinURL)
-            programs.append(existingByURL[pinURL] ?? Program(url: pinURL, bottle: self))
-        }
 
-        let sortedPrograms = programs.sorted { $0.name.lowercased() < $1.name.lowercased() }
-        if Set(self.programs.map(\.url)) != Set(sortedPrograms.map(\.url)) {
+        // 将目录扫描与新建 Program 的 plist/SHA256 磁盘读取全部放在后台完成，避免阻塞主线程
+        let sortedPrograms = await Task.detached(priority: .utility) { [weak self] () -> [Program]? in
+            guard let self else { return nil }
+            let discoveredURLs = Self.scanInstalledExecutableURLs(in: bottleURL, blocklist: blocklist)
+            var programs: [Program] = []
+            var foundURLs: Set<URL> = []
+            for exeURL in discoveredURLs {
+                foundURLs.insert(exeURL)
+                programs.append(existingByURL[exeURL] ?? Program(url: exeURL, bottle: self, pinned: pinnedSet.contains(exeURL)))
+            }
+            for pinURL in pinURLs where !foundURLs.contains(pinURL) {
+                foundURLs.insert(pinURL)
+                programs.append(existingByURL[pinURL] ?? Program(url: pinURL, bottle: self, pinned: true))
+            }
+            return programs.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        }.value
+
+        if let sortedPrograms, Set(self.programs.map(\.url)) != Set(sortedPrograms.map(\.url)) {
             self.programs = sortedPrograms
         }
 
         guard includeStartMenu else { return }
-        let linkURLs = await Task.detached(priority: .utility) {
-            Self.scanStartMenuLinkURLs(in: bottleURL)
+        let startMenuTargetURLs = await Task.detached(priority: .utility) { [weak self] () -> [URL] in
+            guard let self else { return [] }
+            let linkURLs = Self.scanStartMenuLinkURLs(in: bottleURL)
+            guard !linkURLs.isEmpty else { return [] }
+            return Self.resolveStartMenuLinkURLs(linkURLs, bottleURL: bottleURL, bottle: self)
         }.value
-        guard !linkURLs.isEmpty else { return }
+        guard !startMenuTargetURLs.isEmpty else { return }
 
-        let startMenuPrograms = Self.resolveStartMenuLinks(linkURLs, bottle: self)
-        for startMenuProgram in startMenuPrograms {
-            for program in self.programs where
-            program.url.path().caseInsensitiveCompare(startMenuProgram.url.path()) == .orderedSame {
-                if !program.pinned {
-                    program.pinned = true
-                }
+        var programsByLowerPath: [String: Program] = [:]
+        programsByLowerPath.reserveCapacity(self.programs.count)
+        for program in self.programs {
+            programsByLowerPath[program.url.path().lowercased()] = program
+        }
+        var programsToPin: [Program] = []
+        for targetURL in startMenuTargetURLs {
+            if let program = programsByLowerPath[targetURL.path().lowercased()], !program.pinned {
+                programsToPin.append(program)
             }
+        }
+        guard !programsToPin.isEmpty else { return }
+        self.updateSettings { settings in
+            var existingPins = Set(settings.pins.compactMap(\.url))
+            for program in programsToPin where existingPins.insert(program.url).inserted {
+                settings.pins.append(PinnedProgram(
+                    name: program.name.replacingOccurrences(of: ".exe", with: ""),
+                    url: program.url
+                ))
+            }
+        }
+        for program in programsToPin {
+            program.pinned = true
         }
     }
 

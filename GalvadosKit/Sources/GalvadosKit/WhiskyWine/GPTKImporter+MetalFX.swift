@@ -54,18 +54,25 @@ extension GPTKImporter {
         let destination = metalFXBridgePE(inLibraryFolder: folder)
         let link = metalFXBridgeUnixLink(inLibraryFolder: folder)
 
-        if !isMetalFXBridgeInstalled(inLibraryFolder: folder, usingStore: store) {
+        let peNeedsUpdate = !fileManager.contentsEqual(
+            atPath: destination.path(percentEncoded: false),
+            andPath: source.path(percentEncoded: false)
+        )
+        let currentTarget = try? fileManager.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false))
+        let linkNeedsUpdate = currentTarget != unixLinkDestination
+        guard peNeedsUpdate || linkNeedsUpdate else { return }
+
+        if peNeedsUpdate {
             if fileManager.fileExists(atPath: destination.path(percentEncoded: false)) {
                 try fileManager.removeItem(at: destination)
             }
             try fileManager.copyItem(at: source, to: destination)
         }
 
-        try fileManager.createDirectory(
-            at: link.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        let currentTarget = try? fileManager.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false))
-        if currentTarget != unixLinkDestination {
+        if linkNeedsUpdate {
+            try fileManager.createDirectory(
+                at: link.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
             try? fileManager.removeItem(at: link)
             try fileManager.createSymbolicLink(
                 atPath: link.path(percentEncoded: false),

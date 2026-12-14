@@ -43,7 +43,7 @@ extension Galvados {
 
         mutating func run() throws {
             var bottlesList = BottleData()
-            let bottles = bottlesList.loadBottles()
+            let bottles = bottlesList.loadBottles(loadPrograms: false)
 
             let nameCol = TextTableColumn(header: "Name")
             let winVerCol = TextTableColumn(header: "Windows Version")
@@ -71,13 +71,12 @@ extension Galvados {
             do {
                 try FileManager.default.createDirectory(atPath: bottleURL.path(percentEncoded: false),
                                                         withIntermediateDirectories: true)
-                let bottle = Bottle(bottleUrl: bottleURL, inFlight: true)
-                bottle.settings.windowsVersion = .win10
-                bottle.settings.name = name
-                bottle.settings.wineVersion = SemanticVersion(0, 0, 0)
-                // 由于 inFlight 期间 Bottle.settings 不会写入磁盘，这里主动落盘 Metadata.plist 并持久化容器路径
-                let metadataURL = bottleURL.appending(path: "Metadata").appendingPathExtension("plist")
-                try bottle.settings.encode(to: metadataURL)
+                let bottle = Bottle(bottleUrl: bottleURL, inFlight: true, loadPrograms: false)
+                bottle.updateSettings { settings in
+                    settings.windowsVersion = .win10
+                    settings.name = name
+                    settings.wineVersion = SemanticVersion(0, 0, 0)
+                }
 
                 var bottlesList = BottleData()
                 guard bottlesList.registerBottlePath(bottleURL) else {
@@ -118,7 +117,7 @@ extension Galvados {
 
         mutating func run() throws {
             var bottlesList = BottleData()
-            let bottles = bottlesList.loadBottles()
+            let bottles = bottlesList.loadBottles(loadPrograms: false)
 
             // 先删除磁盘目录再从清单移除，避免磁盘删除失败后清单失去追踪
             let bottleToRemove = bottles.first(where: { $0.settings.name == name })
@@ -144,7 +143,7 @@ extension Galvados {
 
         mutating func run() throws {
             var bottlesList = BottleData()
-            let bottles = bottlesList.loadBottles()
+            let bottles = bottlesList.loadBottles(loadPrograms: false)
 
             let bottleToRemove = bottles.first(where: { $0.settings.name == name })
             if let bottleToRemove = bottleToRemove {
@@ -165,7 +164,7 @@ extension Galvados {
 
         func run() async throws {
             var bottlesList = BottleData()
-            let bottles = bottlesList.loadBottles()
+            let bottles = bottlesList.loadBottles(loadPrograms: false)
 
             guard let bottle = bottles.first(where: { $0.settings.name == bottleName }) else {
                 throw ValidationError("A bottle with that name doesn't exist.")
@@ -200,7 +199,7 @@ extension Galvados {
             guard FileManager.default.fileExists(atPath: bottleURL.appending(path: "Metadata.plist").path) else {
                 throw ValidationError("The Galvados bottle could not be found.")
             }
-            let bottle = Bottle(bottleUrl: bottleURL, isAvailable: true)
+            let bottle = Bottle(bottleUrl: bottleURL, isAvailable: true, loadPrograms: false)
             let program = URL(filePath: programPath)
             let arguments = args.first == "--" ? Array(args.dropFirst()) : args
             if program.pathExtension.lowercased() == "bat", arguments.isEmpty, environment.isEmpty {
@@ -218,7 +217,7 @@ extension Galvados {
 
         mutating func run() throws {
             var bottlesList = BottleData()
-            let bottles = bottlesList.loadBottles()
+            let bottles = bottlesList.loadBottles(loadPrograms: false)
 
             guard let bottle = bottles.first(where: { $0.settings.name == bottleName }) else {
                 throw ValidationError("A bottle with that name doesn't exist.")

@@ -76,6 +76,7 @@ public struct BottleData: Codable {
 
     public var paths: [URL] = [] {
         didSet {
+            guard paths != oldValue else { return }
             encode()
         }
     }
@@ -112,7 +113,7 @@ public struct BottleData: Codable {
         self.entriesFile = entriesFile
     }
 
-    public func loadBottles() -> [Bottle] {
+    public func loadBottles(loadPrograms: Bool = true) -> [Bottle] {
         var bottles: [Bottle] = []
 
         for path in paths {
@@ -122,9 +123,9 @@ public struct BottleData: Codable {
                 .path(percentEncoded: false)
 
             if FileManager.default.fileExists(atPath: bottleMetadata) {
-                bottles.append(Bottle(bottleUrl: path, isAvailable: true))
+                bottles.append(Bottle(bottleUrl: path, isAvailable: true, loadPrograms: loadPrograms))
             } else {
-                bottles.append(Bottle(bottleUrl: path))
+                bottles.append(Bottle(bottleUrl: path, loadPrograms: loadPrograms))
             }
         }
 
@@ -139,7 +140,9 @@ public struct BottleData: Codable {
     public mutating func registerBottlePath(_ url: URL) -> Bool {
         if !paths.contains(url) {
             paths.append(url) // didSet persists via encode()
-        } else if persistedPaths()?.contains(url) != true {
+        } else if persistedPaths()?.contains(url) == true {
+            return true
+        } else {
             encode()
         }
         return persistedPaths()?.contains(url) ?? false

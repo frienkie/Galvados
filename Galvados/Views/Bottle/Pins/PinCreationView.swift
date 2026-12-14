@@ -58,9 +58,9 @@ struct PinCreationView: View {
         self.editingEntry = nil
         self._selectedBottleURL = State(initialValue: bottle.url)
         self._fileURL = State(initialValue: initialFileURL)
-        let extracted = GameMetadataExtractor.extractQuery(from: initialFileURL)
-        self._gameName = State(initialValue: extracted.fallbackName)
-        self._searchQuery = State(initialValue: extracted.searchQuery)
+        let fallbackTitle = initialFileURL.deletingPathExtension().lastPathComponent
+        self._gameName = State(initialValue: fallbackTitle)
+        self._searchQuery = State(initialValue: fallbackTitle)
     }
 
     init(bottle: Bottle, allBottles: [Bottle] = [], editingEntry: PinnedEntry) {
@@ -396,7 +396,13 @@ struct PinCreationView: View {
         enrichGeneration += 1
         let generation = enrichGeneration
         isRecognizing = true
-        let result = await GameMetadataService.autoRecognize(fileURL: url)
+        // 在后台提取 PE 与目录线索，避免弹窗初始化阶段在主线程解析可执行文件
+        let extracted = await Task.detached(priority: .userInitiated) {
+            GameMetadataExtractor.extractQuery(from: url)
+        }.value
+        guard !Task.isCancelled, generation == enrichGeneration else { return }
+        searchQuery = extracted.searchQuery
+        let result = await GameMetadataService.autoRecognize(extracted: extracted)
         guard !Task.isCancelled, generation == enrichGeneration else { return }
         isRecognizing = false
 
@@ -486,13 +492,13 @@ struct PinCreationView: View {
         }
 
         let builtMetadata = GameMetadata(
-            originalName: nonEmpty(originalName),
-            chineseName: PreferredMetadataLanguage.current().isChinese ? nonEmpty(trimmedName) : nil,
-            localizedName: nonEmpty(trimmedName),
-            developer: nonEmpty(developer),
-            releaseDate: nonEmpty(releaseDate),
+            originalName: originalName.trimmedNonEmpty,
+            chineseName: PreferredMetadataLanguage.current().isChinese ? trimmedName.trimmedNonEmpty : nil,
+            localizedName: trimmedName.trimmedNonEmpty,
+            developer: developer.trimmedNonEmpty,
+            releaseDate: releaseDate.trimmedNonEmpty,
             score: Double(scoreText.trimmingCharacters(in: .whitespacesAndNewlines)),
-            summary: nonEmpty(summary),
+            summary: summary.trimmedNonEmpty,
             tags: tags,
             coverURL: coverURL,
             localCoverFileName: resolvedLocalCover,
@@ -508,10 +514,5 @@ struct PinCreationView: View {
         await targetBottle.refreshProgramsInBackground(includeStartMenu: false)
         isSaving = false
         dismiss()
-    }
-
-    private func nonEmpty(_ value: String) -> String? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

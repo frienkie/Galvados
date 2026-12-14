@@ -56,7 +56,10 @@ public enum WineLegacyGraphicsCompatibility {
 
     /// Selects only the DLLs belonging to the detected wrappers and available alongside the game.
     public static func nativeDLLOverrides(for executableURL: URL) throws -> [String] {
-        let names = fileNames(beside: executableURL)
+        nativeDLLOverrides(fromRegularFileNames: fileNames(beside: executableURL))
+    }
+
+    static func nativeDLLOverrides(fromRegularFileNames names: Set<String>) -> [String] {
         let wrappers = wrappers(in: names)
 
         var candidates = Set<String>()

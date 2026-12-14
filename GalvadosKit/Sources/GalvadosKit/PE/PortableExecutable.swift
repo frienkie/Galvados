@@ -48,6 +48,7 @@ public enum Architecture: Hashable {
 public struct PEFile: Hashable, Equatable, Sendable {
     /// URL to the file
     public let url: URL
+    let peOffset: UInt32
     /// COFF File Header (Object and Image)
     public let coffFileHeader: COFFFileHeader
     /// The Optional Header
@@ -66,32 +67,37 @@ public struct PEFile: Hashable, Equatable, Sendable {
         guard let peOffset = fileHandle.extract(UInt32.self, offset: 0x3C) else {
             throw PEError.invalidPEFile
         }
-        var offset = UInt64(peOffset)
-        guard let peHeader = fileHandle.extract(UInt32.self, offset: offset) else {
-            throw PEError.invalidPEFile
-        }
-        // Check signature ("PE\0\0")
-        guard peHeader.bigEndian == 0x50450000 else {
+        self.peOffset = peOffset
+
+        // 一次性读取 PE 签名（4B）与 COFF 头（20B）
+        guard let coffData = fileHandle.readBytes(atOffset: UInt64(peOffset), count: 24),
+              coffData.count == 24,
+              coffData.readLE(UInt32.self, at: 0)?.bigEndian == 0x50450000 else {
             throw PEError.invalidPEFile
         }
 
-        let coffFileHeader = COFFFileHeader(handle: fileHandle, offset: offset)
-        offset += 24 // Size of COFFHeader
+        let coffFileHeader = COFFFileHeader(data: coffData, offset: 4)
         self.coffFileHeader = coffFileHeader
 
-        if coffFileHeader.sizeOfOptionalHeader > 0 {
-            self.optionalHeader = OptionalHeader(handle: fileHandle, offset: offset)
-            offset += UInt64(coffFileHeader.sizeOfOptionalHeader)
+        let optSize = Int(coffFileHeader.sizeOfOptionalHeader)
+        let secCount = min(Int(coffFileHeader.numberOfSections), 4096)
+        let trailingSize = optSize + secCount * 40
+        let trailingData = trailingSize > 0
+            ? (fileHandle.readBytes(atOffset: UInt64(peOffset) + 24, count: trailingSize) ?? Data())
+            : Data()
+
+        if optSize > 0 {
+            self.optionalHeader = OptionalHeader(data: trailingData.prefix(optSize))
         } else {
             self.optionalHeader = nil
         }
 
         var sections: [Section] = []
-        for _ in 0..<coffFileHeader.numberOfSections {
-            if let section = Section(handle: fileHandle, offset: offset) {
+        sections.reserveCapacity(secCount)
+        for index in 0..<secCount {
+            if let section = Section(data: trailingData, offset: optSize + index * 40) {
                 sections.append(section)
             }
-            offset += 40 // Size of Section
         }
         self.sections = sections
     }
@@ -112,9 +118,9 @@ public struct PEFile: Hashable, Equatable, Sendable {
     /// 
     /// - Parameters:
     ///   - handle: The `FileHandle` to read the resource table section from.
-    ///   - types: Only read entrys of the given types. Only applies to the root table. Default includes all types.
+    ///   - types: Only read entrys of the given types. Only applies to the root table.
     /// - Returns: The resource table section
-    private func rsrc(handle: FileHandle, types: [ResourceType] = ResourceType.allCases) -> ResourceDirectoryTable? {
+    private func rsrc(handle: FileHandle, types: [ResourceType]) -> ResourceDirectoryTable? {
         if let resourceSection = sections.first(where: { $0.name == ".rsrc" }) {
             return ResourceDirectoryTable(
                 handle: handle,
@@ -138,22 +144,27 @@ public struct PEFile: Hashable, Equatable, Sendable {
 
         guard let rsrc = rsrc(handle: handle, types: [.icon]) else { return nil }
 
-        // 先读取各图标项尺寸头并按分辨率降序排列，仅解码首个有效的高清图标而非全量渲染
-        let candidates: [(entry: ResourceDataEntry, offset: UInt64, dimension: Int)] = rsrc.allEntries.compactMap { entry in
-            guard let offset = entry.resolveRVA(sections: sections) else { return nil }
-            let fileOffset = UInt64(offset)
-            let bitmapInfo = BitmapInfoHeader(handle: handle, offset: fileOffset)
-            if bitmapInfo.size != 40 {
-                let pngDimension = Self.readPNGIconDimension(handle: handle, offset: fileOffset)
-                return (entry, fileOffset, pngDimension ?? 256)
-            } else if bitmapInfo.colorFormat != .unknown, bitmapInfo.width > 0 {
-                return (entry, fileOffset, Int(bitmapInfo.width))
-            }
-            return nil
-        }.sorted { $0.dimension > $1.dimension }
+        // 先一次性读取每个图标项前 40 字节头并按分辨率降序排列，同时保留解析结果避免二次读盘
+        let candidates: [(entry: ResourceDataEntry, offset: UInt64, dimension: Int, bitmapInfo: BitmapInfoHeader)] =
+            rsrc.allEntries.compactMap { entry in
+                guard let offset = entry.resolveRVA(sections: sections) else { return nil }
+                let fileOffset = UInt64(offset)
+                guard let headerData = handle.readBytes(atOffset: fileOffset, count: 40),
+                      !headerData.isEmpty else {
+                    return nil
+                }
+                let bitmapInfo = BitmapInfoHeader(data: headerData)
+                if bitmapInfo.size != 40 {
+                    let pngDimension = Self.parsePNGIconDimension(from: headerData)
+                    return (entry, fileOffset, pngDimension ?? 256, bitmapInfo)
+                } else if bitmapInfo.colorFormat != .unknown, bitmapInfo.width > 0 {
+                    return (entry, fileOffset, Int(bitmapInfo.width), bitmapInfo)
+                }
+                return nil
+            }.sorted { $0.dimension > $1.dimension }
 
         for candidate in candidates {
-            let bitmapInfo = BitmapInfoHeader(handle: handle, offset: candidate.offset)
+            let bitmapInfo = candidate.bitmapInfo
             if bitmapInfo.size != 40 {
                 do {
                     try handle.seek(toOffset: candidate.offset)
@@ -181,12 +192,8 @@ public struct PEFile: Hashable, Equatable, Sendable {
         return nil
     }
 
-    private static func readPNGIconDimension(handle: FileHandle, offset: UInt64) -> Int? {
-        guard (try? handle.seek(toOffset: offset)) != nil,
-              let header = try? handle.read(upToCount: 24),
-              header.count == 24 else {
-            return nil
-        }
+    private static func parsePNGIconDimension(from header: Data) -> Int? {
+        guard header.count >= 24 else { return nil }
         let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
         guard Array(header.prefix(8)) == pngSignature else { return nil }
         let idx = header.startIndex + 16

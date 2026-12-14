@@ -26,20 +26,25 @@ struct WinetricksView: View {
     @State private var selectedTricks = Set<UUID>()
     @State private var searchText: String = ""
     @State private var customCommand: String = ""
+    @State private var displayedVerbs: [WinetricksVerb] = []
     @State private var hasExecutable: Bool = true
     @State private var isInstallingScript: Bool = false
     @State private var installErrorMessage: String?
     @Environment(\.dismiss) var dismiss
 
-    private var currentVerbs: [WinetricksVerb] {
-        guard let winetricks else { return [] }
+    private func updateDisplayedVerbs() {
+        guard let winetricks else {
+            displayedVerbs = []
+            return
+        }
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedQuery.isEmpty {
-            return winetricks.first(where: { $0.category == selectedCategory })?.verbs ?? []
-        }
-        return winetricks.flatMap(\.verbs).filter {
-            $0.name.localizedCaseInsensitiveContains(trimmedQuery)
-                || $0.description.localizedCaseInsensitiveContains(trimmedQuery)
+            displayedVerbs = winetricks.first(where: { $0.category == selectedCategory })?.verbs ?? []
+        } else {
+            displayedVerbs = winetricks.flatMap(\.verbs).filter {
+                $0.name.localizedCaseInsensitiveContains(trimmedQuery)
+                    || $0.description.localizedCaseInsensitiveContains(trimmedQuery)
+            }
         }
     }
 
@@ -95,7 +100,7 @@ struct WinetricksView: View {
                     }
                 }
 
-                Table(currentVerbs, selection: $selectedTricks) {
+                Table(displayedVerbs, selection: $selectedTricks) {
                     TableColumn("winetricks.table.name", value: \.name)
                         .width(min: 120, ideal: 160, max: 220)
                     TableColumn("winetricks.table.description", value: \.description)
@@ -118,7 +123,7 @@ struct WinetricksView: View {
                                 runAndDismiss()
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(verbsToRun.isEmpty || isInstallingScript)
+                            .disabled((selectedTricks.isEmpty && customCommand.trimmedNonEmpty == nil) || isInstallingScript)
                         }
                     }
             } else {
@@ -130,6 +135,12 @@ struct WinetricksView: View {
             }
         }
         .padding()
+        .onChange(of: selectedCategory) {
+            updateDisplayedVerbs()
+        }
+        .onChange(of: searchText) {
+            updateDisplayedVerbs()
+        }
         .onAppear {
             Task.detached {
                 let tricks = await Winetricks.parseVerbs()
@@ -142,6 +153,7 @@ struct WinetricksView: View {
                     }
                     hasExecutable = scriptAvailable
                     winetricks = tricks
+                    updateDisplayedVerbs()
                 }
             }
         }
@@ -229,7 +241,7 @@ struct WinetricksDetectionSheet: View {
     let report: WinetricksDetectionReport
 
     @State private var selectedVerbs: Set<String>
-    @State private var hasExecutable: Bool = Winetricks.resolveExecutableURL() != nil
+    @State private var hasExecutable: Bool = true
     @State private var isInstallingScript: Bool = false
     @State private var installErrorMessage: String?
     @Environment(\.dismiss) private var dismiss
@@ -321,6 +333,11 @@ struct WinetricksDetectionSheet: View {
             }
         }
         .frame(width: 540, height: 420)
+        .task {
+            hasExecutable = await Task.detached(priority: .utility) {
+                Winetricks.resolveExecutableURL() != nil
+            }.value
+        }
     }
 
     private func installSelectedAndDismiss() {

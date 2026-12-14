@@ -16,9 +16,9 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
-import CryptoKit
 import Foundation
 import AppKit
+import os
 import GalvadosKit
 
 enum WinetricksInstallError: LocalizedError, Sendable {
@@ -57,7 +57,6 @@ struct WinetricksCategory: Sendable {
 }
 
 class Winetricks {
-    static let pinnedVersion = "20260125"
     private static let pinnedScriptURLString =
         "https://raw.githubusercontent.com/Winetricks/winetricks/20260125/src/winetricks"
     private static let pinnedByteCount = 830_687
@@ -174,7 +173,7 @@ class Winetricks {
         }
 
         // 核对字节长度、脚本头与 SHA-256，防止网络劫持或不完整下载写入运行时目录
-        let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let sha256 = data.sha256Hex
         guard data.count == pinnedByteCount,
               sha256 == pinnedSHA256,
               let header = String(data: data.prefix(64), encoding: .utf8),
@@ -304,14 +303,26 @@ class Winetricks {
         }
     }
 
-    static func runCommand(command: String, bottle: Bottle) async {
-        let tokens = command.split(whereSeparator: \.isWhitespace).map(String.init)
-        await runCommand(verbs: tokens, bottle: bottle)
+    private struct VerbsCacheState: Sendable {
+        var modificationDate: Date?
+        var categories: [WinetricksCategory]?
     }
+
+    private static let verbsCache = OSAllocatedUnfairLock(initialState: VerbsCacheState())
 
     static func parseVerbs() async -> [WinetricksCategory] {
         // Read the local verbs file directly from disk instead of URLSession.
         let verbsURL = WhiskyWineInstaller.libraryFolder.appending(path: "verbs.txt")
+        let verbsPath = verbsURL.path(percentEncoded: false)
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: verbsPath))?[.modificationDate] as? Date
+        if let mtime,
+           let cached = verbsCache.withLock({ state -> [WinetricksCategory]? in
+               guard state.modificationDate == mtime else { return nil }
+               return state.categories
+           }) {
+            return cached
+        }
+
         guard let verbs = try? String(contentsOf: verbsURL, encoding: .utf8) else {
             return builtinCategories
         }
@@ -349,9 +360,15 @@ class Winetricks {
 
                 // If we have a current category, add the verb to it
                 // Verbs eg. "3m_library               3M Cloud Library (3M Company, 2015) [downloadable]"
-                let verbName = line.components(separatedBy: " ")[0]
-                let verbDescription = String(line.dropFirst(verbName.count))
-                    .trimmingCharacters(in: .whitespaces)
+                let verbName: String
+                let verbDescription: String
+                if let spaceIndex = line.firstIndex(where: \.isWhitespace) {
+                    verbName = String(line[..<spaceIndex])
+                    verbDescription = String(line[spaceIndex...]).trimmingCharacters(in: .whitespaces)
+                } else {
+                    verbName = line
+                    verbDescription = ""
+                }
                 currentCategory?.verbs.append(WinetricksVerb(name: verbName, description: verbDescription))
             }
         }
@@ -361,6 +378,13 @@ class Winetricks {
             categories.append(currentCategory)
         }
 
-        return categories.isEmpty ? builtinCategories : categories
+        let resolved = categories.isEmpty ? builtinCategories : categories
+        if let mtime {
+            verbsCache.withLock { state in
+                state.modificationDate = mtime
+                state.categories = resolved
+            }
+        }
+        return resolved
     }
 }

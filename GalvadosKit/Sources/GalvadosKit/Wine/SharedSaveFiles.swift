@@ -15,8 +15,7 @@ struct SharedSaveFiles {
         var metadata = stat()
         // A trailing slash would cause lstat to follow a symlink to a directory.
         let path = Self.path(url)
-        let leaf = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
-        guard lstat(leaf, &metadata) == 0 else {
+        guard lstat(path, &metadata) == 0 else {
             if errno == ENOENT { return nil }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

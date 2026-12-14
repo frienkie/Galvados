@@ -59,98 +59,60 @@ extension PEFile {
         public let loaderFlags: UInt32
         public let numberOfRvaAndSizes: UInt32
 
-        // swiftlint:disable:next function_body_length
-        init(handle: FileHandle, offset: UInt64) {
-            var offset = offset
-            let rawMagic = handle.extract(UInt16.self, offset: offset) ?? 0
+        init(data: Data) {
+            let rawMagic = data.readLE(UInt16.self, at: 0) ?? 0
             let magic = Magic(rawValue: rawMagic) ?? .unknown
             self.magic = magic
-            offset += 2
-            self.majorLinkerVersion = handle.extract(UInt8.self, offset: offset) ?? 0
-            offset += 1
-            self.minorLinkerVersion = handle.extract(UInt8.self, offset: offset) ?? 0
-            offset += 1
-            self.sizeOfCode = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.sizeOfInitializedData = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.sizeOfUninitializedData = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.addressOfEntryPoint = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.baseOfCode = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
+            self.majorLinkerVersion = data.readLE(UInt8.self, at: 2) ?? 0
+            self.minorLinkerVersion = data.readLE(UInt8.self, at: 3) ?? 0
+            self.sizeOfCode = data.readLE(UInt32.self, at: 4) ?? 0
+            self.sizeOfInitializedData = data.readLE(UInt32.self, at: 8) ?? 0
+            self.sizeOfUninitializedData = data.readLE(UInt32.self, at: 12) ?? 0
+            self.addressOfEntryPoint = data.readLE(UInt32.self, at: 16) ?? 0
+            self.baseOfCode = data.readLE(UInt32.self, at: 20) ?? 0
 
             switch magic {
             case .pe32Plus:
-                // PE32+ does not contain this field, following BaseOfCode is a larger ImageBase instead.
+                // PE32+ 不包含 BaseOfData，紧随 BaseOfCode 之后是 8 字节 ImageBase
                 self.baseOfData = nil
-
-                // PE32+ images have a 8 byte ImageBase field
-                self.imageBase = handle.extract(UInt64.self, offset: offset) ?? 0
-                offset += 8
+                self.imageBase = data.readLE(UInt64.self, at: 24) ?? 0
             default:
-                // PE32 contains this additional field, following BaseOfCode.
-                self.baseOfData = handle.extract(UInt32.self, offset: offset) ?? 0
-                offset += 4
-
-                // PE32 images have a 4 byte ImageBase field
-                let imageBase = handle.extract(UInt32.self, offset: offset) ?? 0
-                self.imageBase = UInt64(imageBase)
-                offset += 4
+                self.baseOfData = data.readLE(UInt32.self, at: 24) ?? 0
+                self.imageBase = UInt64(data.readLE(UInt32.self, at: 28) ?? 0)
             }
 
-            self.sectionAlignment = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.fileAlignment = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.majorOperatingSystemVersion = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.minorOperatingSystemVersion = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.majorImageVersion = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.minorImageVersion = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.majorSubsystemVersion = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.minorSubsystemVersion = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.win32VersionValue = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.sizeOfImage = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.sizeOfHeaders = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.checkSum = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.subsystem = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.dllCharacteristics = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
+            self.sectionAlignment = data.readLE(UInt32.self, at: 32) ?? 0
+            self.fileAlignment = data.readLE(UInt32.self, at: 36) ?? 0
+            self.majorOperatingSystemVersion = data.readLE(UInt16.self, at: 40) ?? 0
+            self.minorOperatingSystemVersion = data.readLE(UInt16.self, at: 42) ?? 0
+            self.majorImageVersion = data.readLE(UInt16.self, at: 44) ?? 0
+            self.minorImageVersion = data.readLE(UInt16.self, at: 46) ?? 0
+            self.majorSubsystemVersion = data.readLE(UInt16.self, at: 48) ?? 0
+            self.minorSubsystemVersion = data.readLE(UInt16.self, at: 50) ?? 0
+            self.win32VersionValue = data.readLE(UInt32.self, at: 52) ?? 0
+            self.sizeOfImage = data.readLE(UInt32.self, at: 56) ?? 0
+            self.sizeOfHeaders = data.readLE(UInt32.self, at: 60) ?? 0
+            self.checkSum = data.readLE(UInt32.self, at: 64) ?? 0
+            self.subsystem = data.readLE(UInt16.self, at: 68) ?? 0
+            self.dllCharacteristics = data.readLE(UInt16.self, at: 70) ?? 0
+
+            let tailOffset: Int
             if magic == .pe32Plus {
                 // PE32+ 规范中栈和堆预留/提交字段均为 8 字节
-                self.sizeOfStackReserve = handle.extract(UInt64.self, offset: offset) ?? 0
-                offset += 8
-                self.sizeOfStackCommit = handle.extract(UInt64.self, offset: offset) ?? 0
-                offset += 8
-                self.sizeOfHeapReserve = handle.extract(UInt64.self, offset: offset) ?? 0
-                offset += 8
-                self.sizeOfHeapCommit = handle.extract(UInt64.self, offset: offset) ?? 0
-                offset += 8
+                self.sizeOfStackReserve = data.readLE(UInt64.self, at: 72) ?? 0
+                self.sizeOfStackCommit = data.readLE(UInt64.self, at: 80) ?? 0
+                self.sizeOfHeapReserve = data.readLE(UInt64.self, at: 88) ?? 0
+                self.sizeOfHeapCommit = data.readLE(UInt64.self, at: 96) ?? 0
+                tailOffset = 104
             } else {
-                self.sizeOfStackReserve = UInt64(handle.extract(UInt32.self, offset: offset) ?? 0)
-                offset += 4
-                self.sizeOfStackCommit = UInt64(handle.extract(UInt32.self, offset: offset) ?? 0)
-                offset += 4
-                self.sizeOfHeapReserve = UInt64(handle.extract(UInt32.self, offset: offset) ?? 0)
-                offset += 4
-                self.sizeOfHeapCommit = UInt64(handle.extract(UInt32.self, offset: offset) ?? 0)
-                offset += 4
+                self.sizeOfStackReserve = UInt64(data.readLE(UInt32.self, at: 72) ?? 0)
+                self.sizeOfStackCommit = UInt64(data.readLE(UInt32.self, at: 76) ?? 0)
+                self.sizeOfHeapReserve = UInt64(data.readLE(UInt32.self, at: 80) ?? 0)
+                self.sizeOfHeapCommit = UInt64(data.readLE(UInt32.self, at: 84) ?? 0)
+                tailOffset = 88
             }
-            self.loaderFlags = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.numberOfRvaAndSizes = handle.extract(UInt32.self, offset: offset) ?? 0
+            self.loaderFlags = data.readLE(UInt32.self, at: tailOffset) ?? 0
+            self.numberOfRvaAndSizes = data.readLE(UInt32.self, at: tailOffset + 4) ?? 0
         }
     }
 }

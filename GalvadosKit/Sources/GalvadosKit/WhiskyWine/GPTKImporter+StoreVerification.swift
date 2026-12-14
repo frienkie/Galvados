@@ -84,14 +84,6 @@ extension GPTKImporter {
         return verdict(of: stamp)
     }
 
-    static func storeVerificationFailure(inStore store: URL) -> String? {
-        guard storedRecord(inStore: store) != nil,
-              let stamp = storeStamp(inStore: store),
-              stamp.fingerprint == storeFingerprint(inStore: store)
-        else { return nil }
-        return stamp.failure
-    }
-
     static func stampStoreVerified(inStore store: URL) {
         guard let fingerprint = storeFingerprint(inStore: store) else { return }
         writeStoreStamp(GPTKStoreStamp(fingerprint: fingerprint, failure: nil), inStore: store)

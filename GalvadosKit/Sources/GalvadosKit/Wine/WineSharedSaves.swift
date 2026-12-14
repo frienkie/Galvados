@@ -108,11 +108,21 @@ struct WineSharedSaves {
         let users = drive.appending(path: "users", directoryHint: .notDirectory)
         guard try SharedSaveFiles.kind(users) == .directory else { return }
         var targets: [SharedSaveDirectory: URL] = [:]
+        // 单次 reconcile 内缓存合法旧路径与已导入收据，避免多次重复解码 BottleVM.plist 与 Imports.plist
+        let allowedRoots = allowedLegacyRoots
+        var importsCache: [Import]?
         for directory in settings.enabledDirectories {
             let target = SharedSaveSettings.canonical(settings.location(for: directory))
             do {
                 try files.makeHostDirectory(target)
-                if phase == .prepare { try importPreviousLocations(of: directory, into: target) }
+                if phase == .prepare {
+                    try importPreviousLocations(
+                        of: directory,
+                        into: target,
+                        allowedRoots: allowedRoots,
+                        importsCache: &importsCache
+                    )
+                }
                 targets[directory] = target
             } catch { Self.log(error) }
         }
@@ -128,7 +138,7 @@ struct WineSharedSaves {
             }
             attempt {
                 let appData = try child("AppData", in: profile)
-                if phase == .prepare { try makeLocalAppData(appData) }
+                if phase == .prepare { try makeLocalAppData(appData, allowedRoots: allowedRoots) }
                 guard try SharedSaveFiles.kind(appData) == .directory else { return }
                 for directory in [SharedSaveDirectory.localLow, .roaming, .local] {
                     guard let target = targets[directory] else { continue }
@@ -136,7 +146,10 @@ struct WineSharedSaves {
                         let folder = try child(directory.folderName, in: appData)
                         if directory.isSelective {
                             try files.makeDirectory(folder)
-                            try mapChildren(in: folder, to: target, directory: directory, relative: [])
+                            var localParentMemo: [URL: Bool] = [:]
+                            try mapChildren(
+                                in: folder, to: target, directory: directory, relative: [], memo: &localParentMemo
+                            )
                         } else if phase == .prepare {
                             try mapWhole(folder, to: target, directory: directory)
                         }
@@ -148,7 +161,10 @@ struct WineSharedSaves {
             let programData = try child("ProgramData", in: drive)
             if let target = targets[.programData] {
                 try files.makeDirectory(programData)
-                try mapChildren(in: programData, to: target, directory: .programData, relative: [])
+                var localParentMemo: [URL: Bool] = [:]
+                try mapChildren(
+                    in: programData, to: target, directory: .programData, relative: [], memo: &localParentMemo
+                )
             } else if !settings.sharesProgramData, phase == .prepare, try SharedSaveFiles.kind(programData) == .directory {
                 try unmapProgramData(programData, relative: [])
             }
@@ -168,24 +184,24 @@ struct WineSharedSaves {
     }
 
     private var allowedLegacyRoots: [URL] {
-        let protected = [bottle, state, BottleData.defaultBottleDir, WhiskyWineInstaller.libraryFolder]
-            + BottleData.registeredBottlePathsForSharedSaves()
+        let protected = ([bottle, state, BottleData.defaultBottleDir, WhiskyWineInstaller.libraryFolder]
+            + BottleData.registeredBottlePathsForSharedSaves()).map(SharedSaveSettings.canonical)
         let home = SharedSaveSettings.canonical(FileManager.default.homeDirectoryForCurrentUser)
         return Set(legacyRoots.filter(\.isFileURL).map(SharedSaveSettings.canonical))
             .filter { candidate in
                 !SharedSaveSettings.contains(home, in: candidate)
-                    && !protected.contains { SharedSaveSettings.overlap(candidate, SharedSaveSettings.canonical($0)) }
+                    && !protected.contains { SharedSaveSettings.overlap(candidate, $0) }
             }
             .sorted { $0.path < $1.path }
     }
 
-    private func makeLocalAppData(_ appData: URL) throws {
+    private func makeLocalAppData(_ appData: URL, allowedRoots: [URL]) throws {
         guard try SharedSaveFiles.kind(appData) == .link else {
             try files.makeDirectory(appData)
             return
         }
         let target = SharedSaveSettings.canonical(try files.linkTarget(appData))
-        guard allowedLegacyRoots.contains(target) else {
+        guard allowedRoots.contains(target) else {
             throw SharedSaveError.unsafeItem
         }
         let kind = try SharedSaveFiles.kind(target)
@@ -233,7 +249,11 @@ struct WineSharedSaves {
     /// Walk down only when a directory mixes eligible files with excluded children. Otherwise
     /// link the complete save subtree so new saves go straight to the shared location.
     private func mapChildren(
-        in local: URL, to shared: URL, directory: SharedSaveDirectory, relative: [String]
+        in local: URL,
+        to shared: URL,
+        directory: SharedSaveDirectory,
+        relative: [String],
+        memo: inout [URL: Bool]
     ) throws {
         let localEntries = try files.children(local)
         let sharedEntries = try files.children(shared)
@@ -247,32 +267,40 @@ struct WineSharedSaves {
                 switch (try SharedSaveFiles.kind(source), try SharedSaveFiles.kind(target)) {
                 case (.directory, nil), (.directory, .directory):
                     try files.makeDirectory(target)
-                    if try needsLocalParent(source) || needsLocalParent(target) {
-                        try mapChildren(in: source, to: target, directory: directory, relative: parts)
+                    if try needsLocalParent(source, memo: &memo) || needsLocalParent(target, memo: &memo) {
+                        try mapChildren(in: source, to: target, directory: directory, relative: parts, memo: &memo)
                     } else {
                         try files.merge(source, into: target, include: Self.isEligible)
                         try files.replaceWithLink(source, to: target)
+                        memo.removeValue(forKey: source)
+                        memo.removeValue(forKey: target)
                     }
                 case (nil, .directory):
-                    if try needsLocalParent(target) {
+                    if try needsLocalParent(target, memo: &memo) {
                         try files.makeDirectory(source)
-                        try mapChildren(in: source, to: target, directory: directory, relative: parts)
+                        memo.removeValue(forKey: source)
+                        try mapChildren(in: source, to: target, directory: directory, relative: parts, memo: &memo)
                     } else {
                         try files.replaceWithLink(source, to: target)
+                        memo.removeValue(forKey: source)
                     }
                 case (.link, let kind):
                     let linked = try files.linkTarget(source)
                     if kind == nil || kind == .directory,
                        let old = knownTarget(linked, directory: directory, relative: parts) {
-                        if try needsLocalParent(old) {
+                        if try needsLocalParent(old, memo: &memo) {
                             // A game may create a cache after a clean subtree was linked. Stop
                             // sharing that parent, but keep its current contents for recovery.
                             try files.replace(source) { try files.merge(old, into: $0) }
                             try files.makeDirectory(target)
-                            try mapChildren(in: source, to: target, directory: directory, relative: parts)
+                            memo.removeValue(forKey: source)
+                            memo.removeValue(forKey: target)
+                            try mapChildren(in: source, to: target, directory: directory, relative: parts, memo: &memo)
                         } else if SharedSaveFiles.path(old) != SharedSaveFiles.path(target) {
                             try files.merge(old, into: target, include: Self.isEligible)
                             try files.replaceWithLink(source, to: target)
+                            memo.removeValue(forKey: source)
+                            memo.removeValue(forKey: target)
                         }
                     } else if !relative.isEmpty, kind == nil || kind == .file,
                               SharedSaveFiles.path(linked) != SharedSaveFiles.path(target),
@@ -294,11 +322,6 @@ struct WineSharedSaves {
 
     private static func isEligible(_ name: String) -> Bool {
         !name.hasPrefix(".") && !excludedNames.contains(name)
-    }
-
-    private func needsLocalParent(_ directory: URL) throws -> Bool {
-        var memo: [URL: Bool] = [:]
-        return try needsLocalParent(directory, memo: &memo)
     }
 
     private func needsLocalParent(_ directory: URL, memo: inout [URL: Bool]) throws -> Bool {
@@ -360,15 +383,26 @@ struct WineSharedSaves {
         let revision: UUID?
     }
 
-    private func importPreviousLocations(of directory: SharedSaveDirectory, into target: URL) throws {
+    private func importPreviousLocations(
+        of directory: SharedSaveDirectory,
+        into target: URL,
+        allowedRoots: [URL],
+        importsCache: inout [Import]?
+    ) throws {
         let receipt = state.appending(path: "Imports.plist")
-        try files.makeHostDirectory(state)
-        let kind = try SharedSaveFiles.kind(receipt)
-        guard kind == nil || kind == .file else { throw SharedSaveError.unsafeItem }
-        var imports = kind == .file ? try PropertyListDecoder().decode([Import].self, from: Data(contentsOf: receipt)) : []
+        var imports: [Import]
+        if let existing = importsCache {
+            imports = existing
+        } else {
+            try files.makeHostDirectory(state)
+            let kind = try SharedSaveFiles.kind(receipt)
+            guard kind == nil || kind == .file else { throw SharedSaveError.unsafeItem }
+            imports = kind == .file ? try PropertyListDecoder().decode([Import].self, from: Data(contentsOf: receipt)) : []
+            importsCache = imports
+        }
         let legacy: [URL]
         if [.localLow, .roaming, .local].contains(directory) {
-            legacy = try allowedLegacyRoots.compactMap { root in
+            legacy = try allowedRoots.compactMap { root in
                 guard try SharedSaveFiles.kind(root) == .directory else { return nil }
                 return try child(directory.folderName, in: root)
             }
@@ -393,6 +427,7 @@ struct WineSharedSaves {
                 try files.merge(source, into: target)
             }
             imports.append(entry)
+            importsCache = imports
             try PropertyListEncoder().encode(imports).write(to: receipt, options: .atomic)
         }
     }

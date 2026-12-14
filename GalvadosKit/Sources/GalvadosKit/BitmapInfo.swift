@@ -35,30 +35,19 @@ public struct BitmapInfoHeader: Hashable {
     public let originDirection: BitmapOriginDirection
     public let colorFormat: ColorFormat
 
-    init(handle: FileHandle, offset: UInt64) {
-        var offset = offset
-        self.size = handle.extract(UInt32.self, offset: offset) ?? 0
-        offset += 4
-        self.width = handle.extract(Int32.self, offset: offset) ?? 0
-        offset += 4
-        self.height = handle.extract(Int32.self, offset: offset) ?? 0
-        offset += 4
-        self.planes = handle.extract(UInt16.self, offset: offset) ?? 0
-        offset += 2
-        self.bitCount = handle.extract(UInt16.self, offset: offset) ?? 0
-        offset += 2
-        self.compression = BitmapCompression(rawValue: handle.extract(UInt32.self, offset: offset) ?? 0) ?? .rgb
-        offset += 4
-        self.sizeImage = handle.extract(UInt32.self, offset: offset) ?? 0
-        offset += 4
-        self.xPelsPerMeter = handle.extract(Int32.self, offset: offset) ?? 0
-        offset += 4
-        self.yPelsPerMeter = handle.extract(Int32.self, offset: offset) ?? 0
-        offset += 4
-        self.clrUsed = handle.extract(UInt32.self, offset: offset) ?? 0
-        offset += 4
-        self.clrImportant = handle.extract(UInt32.self, offset: offset) ?? 0
-        offset += 4
+    init(data: Data) {
+        self.size = data.readLE(UInt32.self, at: 0) ?? 0
+        self.width = data.readLE(Int32.self, at: 4) ?? 0
+        self.height = data.readLE(Int32.self, at: 8) ?? 0
+        self.planes = data.readLE(UInt16.self, at: 12) ?? 0
+        let bitCount = data.readLE(UInt16.self, at: 14) ?? 0
+        self.bitCount = bitCount
+        self.compression = BitmapCompression(rawValue: data.readLE(UInt32.self, at: 16) ?? 0) ?? .rgb
+        self.sizeImage = data.readLE(UInt32.self, at: 20) ?? 0
+        self.xPelsPerMeter = data.readLE(Int32.self, at: 24) ?? 0
+        self.yPelsPerMeter = data.readLE(Int32.self, at: 28) ?? 0
+        self.clrUsed = data.readLE(UInt32.self, at: 32) ?? 0
+        self.clrImportant = data.readLE(UInt32.self, at: 36) ?? 0
 
         self.originDirection = self.height < 0 ? .upperLeft : .bottomLeft
         self.colorFormat = ColorFormat(rawValue: bitCount) ?? .unknown

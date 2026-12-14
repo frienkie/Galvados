@@ -31,30 +31,15 @@ extension PEFile {
         public let sizeOfOptionalHeader: UInt16
         public let characteristics: UInt16
 
-        init(handle: FileHandle, offset: UInt64) {
-            var offset = offset + 4 // Skip signature
-
-            self.machine = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-
-            self.numberOfSections = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-
-            let timeDateStamp = handle.extract(UInt32.self, offset: offset) ?? 0
+        init(data: Data, offset: Int = 0) {
+            self.machine = data.readLE(UInt16.self, at: offset) ?? 0
+            self.numberOfSections = data.readLE(UInt16.self, at: offset + 2) ?? 0
+            let timeDateStamp = data.readLE(UInt32.self, at: offset + 4) ?? 0
             self.timeDateStamp = Date(timeIntervalSince1970: TimeInterval(timeDateStamp))
-            offset += 4
-
-            self.pointerToSymbolTable = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-
-            self.numberOfSymbols = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-
-            self.sizeOfOptionalHeader = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-
-            self.characteristics = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
+            self.pointerToSymbolTable = data.readLE(UInt32.self, at: offset + 8) ?? 0
+            self.numberOfSymbols = data.readLE(UInt32.self, at: offset + 12) ?? 0
+            self.sizeOfOptionalHeader = data.readLE(UInt16.self, at: offset + 16) ?? 0
+            self.characteristics = data.readLE(UInt16.self, at: offset + 18) ?? 0
         }
     }
 }

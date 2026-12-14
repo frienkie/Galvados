@@ -82,13 +82,13 @@ struct GPTKSettingsSection: View {
             }
         }
         .task {
-            storeFailure = await Task.detached(priority: .utility) {
-                let verdict = GPTKImporter.verifyStoredPayload()
-                GPTKImporter.deployStoredPayloadIfCapable()
-                guard case let .failed(reason) = verdict else { return nil }
-                return reason
+            let result = await Task.detached(priority: .utility) {
+                let verdict = GPTKImporter.verifyAndDeployStoredPayloadIfMissing()
+                let failure: String? = if case let .failed(reason) = verdict { reason } else { nil }
+                return (failure, Self.readStatusSnapshot())
             }.value
-            refresh()
+            storeFailure = result.0
+            applyStatusSnapshot(result.1)
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -140,10 +140,29 @@ struct GPTKSettingsSection: View {
             .font(.callout)
     }
 
-    private func refresh() {
-        storedRecord = GPTKImporter.storedRecord()
-        runtimeCapable = GPTKImporter.isRuntimeGPTKCapable()
-        readiness = D3DMetalReadiness.current()
+    private struct StatusSnapshot {
+        let storedRecord: GPTKStoreRecord?
+        let runtimeCapable: Bool
+        let readiness: D3DMetalReadiness
+    }
+
+    private nonisolated static func readStatusSnapshot() -> StatusSnapshot {
+        let record = GPTKImporter.storedRecord()
+        let capable = GPTKImporter.isRuntimeGPTKCapable()
+        let present = WhiskyWineInstaller.isD3DMetalInstalled()
+        let readiness = D3DMetalReadiness(
+            payloadImported: record != nil,
+            engineCapable: capable,
+            payloadInRuntime: present
+        )
+        return StatusSnapshot(storedRecord: record, runtimeCapable: capable, readiness: readiness)
+    }
+
+    @MainActor
+    private func applyStatusSnapshot(_ snapshot: StatusSnapshot) {
+        storedRecord = snapshot.storedRecord
+        runtimeCapable = snapshot.runtimeCapable
+        readiness = snapshot.readiness
     }
 
     private func importPayload(from url: URL) {
@@ -168,21 +187,23 @@ struct GPTKSettingsSection: View {
                 for mount in mounts.reversed() {
                     GPTKDiskImage.detach(mount)
                 }
+                let snapshot = Self.readStatusSnapshot()
                 await MainActor.run {
                     isBusy = false
                     storeFailure = nil
-                    refresh()
+                    applyStatusSnapshot(snapshot)
                     showEngineNeeded = readiness.needsCapableEngine
                 }
             } catch {
                 for mount in mounts.reversed() {
                     GPTKDiskImage.detach(mount)
                 }
+                let snapshot = Self.readStatusSnapshot()
                 await MainActor.run {
                     isBusy = false
                     errorAlertTitle = "settings.gptk.import.failed"
                     actionError = error.localizedDescription
-                    refresh()
+                    applyStatusSnapshot(snapshot)
                 }
             }
         }
@@ -199,6 +220,7 @@ struct GPTKSettingsSection: View {
             } catch {
                 failure = error.localizedDescription
             }
+            let snapshot = Self.readStatusSnapshot()
             await MainActor.run {
                 isBusy = false
                 if let failure {
@@ -207,7 +229,7 @@ struct GPTKSettingsSection: View {
                 } else {
                     storeFailure = nil
                 }
-                refresh()
+                applyStatusSnapshot(snapshot)
             }
         }
     }

@@ -28,14 +28,13 @@ struct NextmoeResolvedWork: Sendable {
 /// NextMoe (Kungal) 公开多语言目录适配器，支持跨站关联 ID 与简繁/日/英简介提取
 enum GameMetadataNextmoeSource {
     private static let baseURL = "https://api.nextmoe.dev/v2/catalog"
-    private static let userAgent = "Whisky/2.3.5 (https://github.com/Whisky-App/Whisky)"
 
     static func search(
         query: String,
         language: PreferredMetadataLanguage,
         limit: Int = 5
     ) async -> [NextmoeResolvedWork] {
-        let works = await searchWorksRaw(query: query, language: language, limit: limit, includeRefs: true)
+        let works = await searchWorksRaw(query: query, language: language, limit: limit)
         guard !works.isEmpty else { return [] }
 
         let detailCount = min(2, works.count)
@@ -93,12 +92,14 @@ enum GameMetadataNextmoeSource {
         var seenIds = Set<String>()
 
         for query in queries.prefix(2) {
-            let hits = await searchWorksRaw(query: query, language: language, limit: 8, includeRefs: true)
+            let hits = await searchWorksRaw(query: query, language: language, limit: 8)
+            var newHits: [NextmoeWorkDTO] = []
             for work in hits where seenIds.insert(work.id).inserted {
                 candidates.append(work)
+                newHits.append(work)
             }
             if let normalizedVndb,
-               let exactByRef = candidates.first(where: { extractRefs($0).vndbId == normalizedVndb }) {
+               let exactByRef = newHits.first(where: { extractRefs($0).vndbId == normalizedVndb }) {
                 return await fetchById(exactByRef.id, language: language)
             }
         }
@@ -112,22 +113,21 @@ enum GameMetadataNextmoeSource {
     private static func searchWorksRaw(
         query: String,
         language: PreferredMetadataLanguage,
-        limit: Int,
-        includeRefs: Bool
+        limit: Int
     ) async -> [NextmoeWorkDTO] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
         var components = URLComponents(string: "\(baseURL)/works")
-        let includeVal = includeRefs ? "titles,companies,refs" : "titles,companies"
-        let fieldsVal = "medium,display_name,latin,localized,olang,cover,titles,companies"
-            + (includeRefs ? ",refs" : "")
         components?.queryItems = [
             URLQueryItem(name: "q", value: trimmed),
             URLQueryItem(name: "nsfw", value: "true"),
             URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "include", value: includeVal),
-            URLQueryItem(name: "fields", value: fieldsVal)
+            URLQueryItem(name: "include", value: "titles,companies,refs"),
+            URLQueryItem(
+                name: "fields",
+                value: "medium,display_name,latin,localized,olang,cover,titles,companies,refs"
+            )
         ]
         guard let url = components?.url,
               let data = await getData(url: url, language: language),
@@ -167,7 +167,8 @@ enum GameMetadataNextmoeSource {
             .filter { $0.attributionRole == "developer" }
             .map { $0.displayName.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        let uniqueDevs = Array(NSOrderedSet(array: developers)) as? [String] ?? developers
+        var seenDevs = Set<String>()
+        let uniqueDevs = developers.filter { seenDevs.insert($0).inserted }
         let releaseDate = resolveFormalReleaseDate(work)
         let score = work.ratings?.first(where: { $0.source == "nextmoe" })?.score
         let tags = (work.tags ?? [])
@@ -200,19 +201,19 @@ enum GameMetadataNextmoeSource {
     private static func resolveOriginalTitle(_ work: NextmoeWorkDTO) -> String {
         let olang = work.olang?.lowercased()
         if let official = work.titles?.first(where: {
-            $0.lang.lowercased() == olang && $0.titleKind == "official" && $0.isMachine != true && nonEmpty($0.title) != nil
+            $0.lang.lowercased() == olang && $0.titleKind == "official" && $0.isMachine != true && $0.title.trimmedNonEmpty != nil
         })?.title {
             return official.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return nonEmpty(work.displayName) ?? work.id
+        return work.displayName.trimmedNonEmpty ?? work.id
     }
 
     private static func resolveChineseTitle(_ work: NextmoeWorkDTO, language: PreferredMetadataLanguage) -> String? {
         let keys = language == .zhHant ? ["zh-Hant", "zh-Hans"] : ["zh-Hans", "zh-Hant"]
         for key in keys {
-            if let val = nonEmpty(work.localized?[key]?.value) { return val }
+            if let val = work.localized?[key]?.value.trimmedNonEmpty { return val }
         }
-        return work.titles?.first(where: { $0.lang.lowercased().hasPrefix("zh") }).flatMap { nonEmpty($0.title) }
+        return work.titles?.first(where: { $0.lang.lowercased().hasPrefix("zh") }).flatMap { $0.title.trimmedNonEmpty }
     }
 
     private static func resolvePreferredTitle(
@@ -222,11 +223,11 @@ enum GameMetadataNextmoeSource {
     ) -> String {
         for prefix in language.introLanguagePrefixes {
             if let matched = work.localized?.first(where: { $0.key.lowercased() == prefix })?.value.value,
-               let valid = nonEmpty(matched) {
+               let valid = matched.trimmedNonEmpty {
                 return valid
             }
             if let matchedTitle = work.titles?.first(where: { $0.lang.lowercased().hasPrefix(prefix) })?.title,
-               let valid = nonEmpty(matchedTitle) {
+               let valid = matchedTitle.trimmedNonEmpty {
                 return valid
             }
         }
@@ -237,7 +238,7 @@ enum GameMetadataNextmoeSource {
         _ work: NextmoeWorkDTO,
         language: PreferredMetadataLanguage
     ) -> String? {
-        let intros = (work.intros ?? []).filter { nonEmpty($0.value) != nil }
+        let intros = (work.intros ?? []).filter { $0.value.trimmedNonEmpty != nil }
         guard !intros.isEmpty else { return nil }
 
         // 第一轮优先非机翻，第二轮允许同语种机翻，英文在 introLanguagePrefixes 末尾作为兜底
@@ -258,9 +259,20 @@ enum GameMetadataNextmoeSource {
         let dates = (work.releases ?? [])
             .filter { allowed.contains($0.releaseKind ?? "") }
             .compactMap(\.date)
-            .filter { $0.range(of: "^\\d{4}-\\d{2}-\\d{2}$", options: .regularExpression) != nil }
+            .filter(isISODate)
             .sorted()
         return dates.first
+    }
+
+    private static func isISODate(_ value: String) -> Bool {
+        let utf8 = Array(value.utf8)
+        guard utf8.count == 10, utf8[4] == UInt8(ascii: "-"), utf8[7] == UInt8(ascii: "-") else {
+            return false
+        }
+        for (index, byte) in utf8.enumerated() where index != 4 && index != 7 {
+            guard byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9") else { return false }
+        }
+        return true
     }
 
     private static func extractRefs(_ work: NextmoeWorkDTO) -> (vndbId: String?, bgmId: String?) {
@@ -268,9 +280,9 @@ enum GameMetadataNextmoeSource {
         var bgmIds = Set<String>()
         for ref in work.refs ?? [] {
             let val = ref.externalId.trimmingCharacters(in: .whitespacesAndNewlines)
-            if ref.source == "vndb", val.range(of: "^v\\d+$", options: [.regularExpression, .caseInsensitive]) != nil {
+            if ref.source == "vndb", GameMetadataSources.isVNDBIdentifier(val) {
                 vndbIds.insert(val.lowercased())
-            } else if ref.source == "bangumi", val.range(of: "^\\d+$", options: .regularExpression) != nil {
+            } else if ref.source == "bangumi", GameMetadataSources.isAllASCIIDigits(val) {
                 bgmIds.insert(val)
             }
         }
@@ -279,14 +291,14 @@ enum GameMetadataNextmoeSource {
 
     private static func collectAllTitles(_ work: NextmoeWorkDTO) -> [String] {
         var titles: [String] = []
-        if let dn = nonEmpty(work.displayName) { titles.append(dn) }
-        if let latin = nonEmpty(work.latin) { titles.append(latin) }
+        if let dn = work.displayName.trimmedNonEmpty { titles.append(dn) }
+        if let latin = work.latin.trimmedNonEmpty { titles.append(latin) }
         for item in work.localized?.values ?? Dictionary<String, NextmoeLocalizedTextDTO>().values {
-            if let val = nonEmpty(item.value) { titles.append(val) }
+            if let val = item.value.trimmedNonEmpty { titles.append(val) }
         }
         for item in work.titles ?? [] {
-            if let t = nonEmpty(item.title) { titles.append(t) }
-            if let l = nonEmpty(item.latin) { titles.append(l) }
+            if let t = item.title.trimmedNonEmpty { titles.append(t) }
+            if let l = item.latin.trimmedNonEmpty { titles.append(l) }
         }
         return Array(Set(titles))
     }
@@ -296,25 +308,14 @@ enum GameMetadataNextmoeSource {
     }
 
     private static func getData(url: URL, language: PreferredMetadataLanguage) async -> Data? {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 12
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(language.acceptLanguageHeader, forHTTPHeaderField: "Accept-Language")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode) else {
-            return nil
-        }
-        return data
-    }
-
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
+        await GameMetadataSources.getRequest(
+            url: url,
+            headers: [
+                "Accept": "application/json",
+                "Accept-Language": language.acceptLanguageHeader
+            ],
+            timeoutInterval: 12
+        )
     }
 }
 
@@ -330,9 +331,7 @@ private struct NextmoeWorkDTO: Decodable {
         case displayName = "display_name"
     }
 }
-private struct NextmoeLocalizedTextDTO: Decodable { let value: String; let isMachine: Bool?
-    enum CodingKeys: String, CodingKey { case value; case isMachine = "is_machine" }
-}
+private struct NextmoeLocalizedTextDTO: Decodable { let value: String }
 private struct NextmoeCoverDTO: Decodable { let url: String? }
 private struct NextmoeTitleDTO: Decodable {
     let lang: String; let title: String; let latin: String?; let titleKind: String?; let isMachine: Bool?

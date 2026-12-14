@@ -58,16 +58,17 @@ struct BottleView: View {
     }
 
     var body: some View {
+        let entries = displayedEntries
         NavigationStack(path: $path) {
             Group {
-                if displayedEntries.isEmpty && searchText.isEmpty {
+                if entries.isEmpty && searchText.isEmpty {
                     emptyLibraryView
-                } else if displayedEntries.isEmpty {
+                } else if entries.isEmpty {
                     ContentUnavailableView.search(text: searchText)
                 } else {
                     ScrollView {
                         LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 18) {
-                            ForEach(displayedEntries) { entry in
+                            ForEach(entries) { entry in
                                 PinView(
                                     bottle: entry.bottle,
                                     entry: entry,
@@ -77,7 +78,7 @@ struct BottleView: View {
                                     editingEntry = target
                                 }
                             }
-                            PinAddView(bottle: bottle) { pickedURL in
+                            PinAddView { pickedURL in
                                 pendingCreateFileURL = pickedURL
                             }
                         }
@@ -218,9 +219,6 @@ struct BottleView: View {
     private func refreshPrograms() {
         Task { @MainActor in
             await bottle.refreshProgramsInBackground(includeStartMenu: true)
-        }
-        if showAllBottles {
-            refreshAllAvailableBottles()
         }
     }
 

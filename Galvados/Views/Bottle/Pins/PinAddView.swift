@@ -22,7 +22,6 @@ import UniformTypeIdentifiers
 import GalvadosKit
 
 struct PinAddView: View {
-    let bottle: Bottle
     var onFilePicked: (URL) -> Void
 
     @State private var isHovering = false

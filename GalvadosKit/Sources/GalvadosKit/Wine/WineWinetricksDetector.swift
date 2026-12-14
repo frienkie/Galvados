@@ -95,6 +95,15 @@ public enum WineWinetricksDetector {
         "dotnetdesktop6", "dotnet48",
         "quartz", "lavfilters", "mf", "directmusic", "xact"
     ]
+    private static let orderIndex: [String: Int] = Dictionary(
+        uniqueKeysWithValues: canonicalOrder.enumerated().map { ($1, $0) }
+    )
+    private static let directoryResourceKeys: Set<URLResourceKey> = [
+        .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey
+    ]
+    private static let subdirResourceKeys: Set<URLResourceKey> = [
+        .isRegularFileKey, .isSymbolicLinkKey
+    ]
 
     public static func inspect(executable: URL, bottleURL: URL) -> WinetricksDetectionReport {
         let directory = executable.deletingLastPathComponent()
@@ -163,7 +172,6 @@ public enum WineWinetricksDetector {
             record("lavfilters", confidence: .optional, indicator: indicator)
         }
 
-        let orderIndex = Dictionary(uniqueKeysWithValues: canonicalOrder.enumerated().map { ($1, $0) })
         let recommendations = matchedIndicatorsByVerb.map { verb, entry in
             WinetricksRecommendation(
                 verb: verb,
@@ -201,10 +209,10 @@ public enum WineWinetricksDetector {
 
     private static func scanDirectory(_ directory: URL, executable: URL) -> DirectoryScanResult {
         let fileManager = FileManager.default
-        let resourceKeys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        let standardizedExecutable = executable.standardizedFileURL
         let entries = (try? fileManager.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: Array(resourceKeys),
+            includingPropertiesForKeys: Array(directoryResourceKeys),
             options: [.skipsHiddenFiles]
         )) ?? []
 
@@ -221,7 +229,7 @@ public enum WineWinetricksDetector {
 
         let sortedEntries = entries.sorted { $0.lastPathComponent < $1.lastPathComponent }
         for entry in sortedEntries {
-            guard let values = try? entry.resourceValues(forKeys: resourceKeys),
+            guard let values = try? entry.resourceValues(forKeys: directoryResourceKeys),
                   values.isSymbolicLink != true else {
                 continue
             }
@@ -237,7 +245,7 @@ public enum WineWinetricksDetector {
             let ext = entry.pathExtension.lowercased()
             if ext == "dll" {
                 bundledDLLs.insert(lowerName)
-                if entry.standardizedFileURL != executable.standardizedFileURL {
+                if entry.standardizedFileURL != standardizedExecutable {
                     siblingDLLs.append(entry)
                 }
             } else if dotnetRuntimeConfigName == nil, lowerName.hasSuffix(".runtimeconfig.json") {
@@ -250,11 +258,11 @@ public enum WineWinetricksDetector {
         for subdir in subdirsToCheck {
             let subEntries = (try? fileManager.contentsOfDirectory(
                 at: subdir,
-                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                includingPropertiesForKeys: Array(subdirResourceKeys),
                 options: [.skipsHiddenFiles]
             )) ?? []
             for subEntry in subEntries {
-                guard let values = try? subEntry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                guard let values = try? subEntry.resourceValues(forKeys: subdirResourceKeys),
                       values.isSymbolicLink != true,
                       values.isRegularFile == true else {
                     continue

@@ -107,7 +107,8 @@ enum GameMetadataSources {
                 devs.append(contentsOf: parts)
             }
         }
-        let unique = Array(NSOrderedSet(array: devs)) as? [String] ?? devs
+        var seen = Set<String>()
+        let unique = devs.filter { seen.insert($0).inserted }
         return unique.isEmpty ? nil : unique.joined(separator: "/")
     }
 
@@ -120,7 +121,7 @@ enum GameMetadataSources {
     ) async -> [GameMetadataCandidate] {
         guard let url = URL(string: "https://api.vndb.org/kana/vn") else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isId = trimmed.range(of: "^v\\d+$", options: [.regularExpression, .caseInsensitive]) != nil
+        let isId = Self.isVNDBIdentifier(trimmed)
         let fields = "id,titles.title,titles.latin,titles.lang,titles.main,aliases,image.url," +
             "released,rating,tags.name,tags.rating,tags.spoiler,description,developers.name,developers.original"
         var body: [String: Any] = [
@@ -359,11 +360,24 @@ enum GameMetadataSources {
         return value.hasPrefix("//") ? "https:\(value)" : value
     }
 
-    // MARK: - HTTP 辅助
+    // MARK: - HTTP 与 ID 校验辅助
 
-    private static func getRequest(url: URL, headers: [String: String] = [:]) async -> Data? {
+    static func isAllASCIIDigits<S: StringProtocol>(_ text: S) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy { $0.value >= 0x30 && $0.value <= 0x39 }
+    }
+
+    static func isVNDBIdentifier(_ text: String) -> Bool {
+        guard let first = text.first, first == "v" || first == "V" else { return false }
+        return isAllASCIIDigits(text.dropFirst())
+    }
+
+    static func getRequest(
+        url: URL,
+        headers: [String: String] = [:],
+        timeoutInterval: TimeInterval = requestTimeout
+    ) async -> Data? {
         var request = URLRequest(url: url)
-        request.timeoutInterval = requestTimeout
+        request.timeoutInterval = timeoutInterval
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         return await performRequest(request)

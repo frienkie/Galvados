@@ -25,26 +25,16 @@ struct WelcomeView: View {
     @State var shouldCheckInstallStatus: Bool = false
     @Binding var path: [SetupStage]
     @Binding var showSetup: Bool
-    var firstTime: Bool
 
     var body: some View {
         VStack {
             VStack {
-                if firstTime {
-                    Text("setup.welcome")
-                        .font(.title)
-                        .fontWeight(.bold)
-                    Text("setup.welcome.subtitle")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("setup.title")
-                        .font(.title)
-                        .fontWeight(.bold)
-                    Text("setup.subtitle")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                Text("setup.title")
+                    .font(.title)
+                    .fontWeight(.bold)
+                Text("setup.subtitle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal)
             Spacer()

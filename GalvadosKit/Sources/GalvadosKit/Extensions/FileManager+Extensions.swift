@@ -19,19 +19,14 @@
 import Foundation
 
 extension FileManager {
-    func replaceDLLs(
-        in destinationDirectory: URL, withContentsIn sourceDirectory: URL, makeOriginalCopy: Bool = false,
-        excluding: Set<String> = []
-    ) throws {
-        let excluded = Set(excluding.map { $0.lowercased() })
+    func replaceDLLs(in destinationDirectory: URL, withContentsIn sourceDirectory: URL) throws {
         let enumerator = FileManager.default.enumerator(
             at: sourceDirectory, includingPropertiesForKeys: [.isRegularFileKey])
 
         while let fileURL = enumerator?.nextObject() as? URL {
-            guard fileURL.pathExtension.lowercased() == "dll",
-                  !excluded.contains(fileURL.lastPathComponent.lowercased()) else { continue }
+            guard fileURL.pathExtension.lowercased() == "dll" else { continue }
             let originalURL = destinationDirectory.appending(path: fileURL.lastPathComponent)
-            try FileManager.default.replaceFile(at: originalURL, with: fileURL, makeOriginalCopy: makeOriginalCopy)
+            try FileManager.default.replaceFile(at: originalURL, with: fileURL)
         }
     }
 
@@ -68,19 +63,9 @@ extension FileManager {
         }
     }
 
-    func replaceFile(at originalURL: URL, with replacementURL: URL, makeOriginalCopy: Bool = true) throws {
+    func replaceFile(at originalURL: URL, with replacementURL: URL) throws {
         guard fileExists(atPath: originalURL.path(percentEncoded: false)) else { return }
-        if makeOriginalCopy {
-            let copyURL = originalURL.appendingPathExtension("orig")
-
-            if fileExists(atPath: copyURL.path(percentEncoded: false)) {
-                try FileManager.default.removeItem(at: copyURL)
-            }
-
-            try FileManager.default.copyItem(at: originalURL, to: copyURL)
-        }
-
-        try installFile(at: originalURL, from: replacementURL)
+        try installFileIfContentDiffers(at: originalURL, from: replacementURL)
     }
 
     @discardableResult

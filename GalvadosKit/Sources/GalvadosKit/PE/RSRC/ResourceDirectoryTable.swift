@@ -72,74 +72,77 @@ public struct ResourceDirectoryTable: Hashable, Equatable {
             return
         }
 
-        var offset = offsetKey
-        self.characteristics = handle.extract(UInt32.self, offset: offset) ?? 0
-        offset += 4
-        let timeDateStamp = handle.extract(UInt32.self, offset: offset) ?? 0
+        let header = handle.readBytes(atOffset: offsetKey, count: 16) ?? Data()
+        self.characteristics = header.readLE(UInt32.self, at: 0) ?? 0
+        let timeDateStamp = header.readLE(UInt32.self, at: 4) ?? 0
         self.timeDateStamp = Date(timeIntervalSince1970: TimeInterval(timeDateStamp))
-        offset += 4
-        let majorVersion = handle.extract(UInt16.self, offset: offset) ?? 0
-        offset += 2
-        let minorVersion = handle.extract(UInt16.self, offset: offset) ?? 0
-        offset += 2
+        let majorVersion = header.readLE(UInt16.self, at: 8) ?? 0
+        let minorVersion = header.readLE(UInt16.self, at: 10) ?? 0
         self.version = SemanticVersion(Int(majorVersion), Int(minorVersion), 0)
-        let numberOfNameEntries = handle.extract(UInt16.self, offset: offset) ?? 0
+        let numberOfNameEntries = header.readLE(UInt16.self, at: 12) ?? 0
         self.numberOfNameEntries = numberOfNameEntries
-        offset += 2
-        let numberOfIdEntries = handle.extract(UInt16.self, offset: offset) ?? 0
+        let numberOfIdEntries = header.readLE(UInt16.self, at: 14) ?? 0
         self.numberOfIdEntries = numberOfIdEntries
-        offset += 2
 
         var subtables: [ResourceDirectoryTable] = []
         var entries: [ResourceDataEntry] = []
 
-        for _ in 0..<numberOfNameEntries {
-            let directoryEntry = ResourceDirectoryEntry.ID(handle: handle, offset: offset)
-            offset += 8
-            // 根表按标准 ResourceType ID 过滤；子表允许字符串命名的资源（如 "MAINICON"）
-            guard types == nil else { continue }
-            if directoryEntry.isDirectory {
-                let subtable = ResourceDirectoryTable(
-                    handle: handle,
-                    pointerToRawData: pointerToRawData,
-                    offset: UInt64(directoryEntry.offset),
-                    depth: depth + 1,
-                    visitedOffsets: &visitedOffsets
-                )
-                subtables.append(subtable)
-            } else if let entry = ResourceDataEntry(
-                handle: handle,
-                offset: pointerToRawData + UInt64(directoryEntry.offset)
-            ) {
-                entries.append(entry)
+        let entryStart = offsetKey + 16
+        // 根表按标准 ResourceType ID 过滤时直接跳过命名条目区域，避免无用磁盘 I/O
+        if types == nil && numberOfNameEntries > 0 {
+            let nameReadCount = min(Int(numberOfNameEntries), 4096) * 8
+            if let nameData = handle.readBytes(atOffset: entryStart, count: nameReadCount) {
+                let parsedCount = nameData.count / 8
+                for idx in 0..<parsedCount {
+                    let directoryEntry = ResourceDirectoryEntry.ID(data: nameData, offset: idx * 8)
+                    if directoryEntry.isDirectory {
+                        let subtable = ResourceDirectoryTable(
+                            handle: handle,
+                            pointerToRawData: pointerToRawData,
+                            offset: UInt64(directoryEntry.offset),
+                            depth: depth + 1,
+                            visitedOffsets: &visitedOffsets
+                        )
+                        subtables.append(subtable)
+                    } else if let entry = ResourceDataEntry(
+                        handle: handle,
+                        offset: pointerToRawData + UInt64(directoryEntry.offset)
+                    ) {
+                        entries.append(entry)
+                    }
+                }
             }
         }
 
-        for _ in 0..<numberOfIdEntries {
-            let directoryEntry = ResourceDirectoryEntry.ID(handle: handle, offset: offset)
-            offset += 8
+        let idEntryStart = entryStart + UInt64(numberOfNameEntries) * 8
+        if numberOfIdEntries > 0 {
+            let idReadCount = min(Int(numberOfIdEntries), 4096) * 8
+            if let idData = handle.readBytes(atOffset: idEntryStart, count: idReadCount) {
+                let parsedCount = idData.count / 8
+                for idx in 0..<parsedCount {
+                    let directoryEntry = ResourceDirectoryEntry.ID(data: idData, offset: idx * 8)
+                    if let types {
+                        guard types.contains(directoryEntry.type) else {
+                            continue
+                        }
+                    }
 
-            if let types {
-                // If we filter for specific types the directory entry type must be included
-                guard types.contains(directoryEntry.type) else {
-                    continue
+                    if directoryEntry.isDirectory {
+                        let subtable = ResourceDirectoryTable(
+                            handle: handle,
+                            pointerToRawData: pointerToRawData,
+                            offset: UInt64(directoryEntry.offset),
+                            depth: depth + 1,
+                            visitedOffsets: &visitedOffsets
+                        )
+                        subtables.append(subtable)
+                    } else if let entry = ResourceDataEntry(
+                        handle: handle,
+                        offset: pointerToRawData + UInt64(directoryEntry.offset)
+                    ) {
+                        entries.append(entry)
+                    }
                 }
-            }
-
-            if directoryEntry.isDirectory {
-                let subtable = ResourceDirectoryTable(
-                    handle: handle,
-                    pointerToRawData: pointerToRawData,
-                    offset: UInt64(directoryEntry.offset),
-                    depth: depth + 1,
-                    visitedOffsets: &visitedOffsets
-                )
-                subtables.append(subtable)
-            } else if let entry = ResourceDataEntry(
-                handle: handle,
-                offset: pointerToRawData + UInt64(directoryEntry.offset)
-            ) {
-                entries.append(entry)
             }
         }
 

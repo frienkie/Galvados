@@ -34,40 +34,22 @@ extension PEFile {
         public let numberOfLineNumbers: UInt16
         public let characteristics: UInt32
 
-        init?(handle: FileHandle, offset: UInt64) {
-            var offset = offset
+        init?(data: Data, offset: Int) {
+            guard offset + 8 <= data.count else { return nil }
+            let start = data.startIndex.advanced(by: offset)
+            let nameSlice = data[start..<start.advanced(by: 8)]
+            let rawName = String(data: nameSlice, encoding: .utf8) ?? String()
+            self.name = rawName.replacingOccurrences(of: "\0", with: "")
 
-            do {
-                try handle.seek(toOffset: UInt64(offset))
-                if let data = try handle.read(upToCount: 8) {
-                    let string = String(data: data, encoding: .utf8) ?? String()
-                    self.name = string.replacingOccurrences(of: "\0", with: "")
-                } else {
-                    self.name = ""
-                }
-            } catch {
-                return nil
-            }
-
-            offset += 8
-            self.virtualSize = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.virtualAddress = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.sizeOfRawData = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.pointerToRawData = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.pointerToRelocations = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.pointerToLinenumbers = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
-            self.numberOfRelocations = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.numberOfLineNumbers = handle.extract(UInt16.self, offset: offset) ?? 0
-            offset += 2
-            self.characteristics = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
+            self.virtualSize = data.readLE(UInt32.self, at: offset + 8) ?? 0
+            self.virtualAddress = data.readLE(UInt32.self, at: offset + 12) ?? 0
+            self.sizeOfRawData = data.readLE(UInt32.self, at: offset + 16) ?? 0
+            self.pointerToRawData = data.readLE(UInt32.self, at: offset + 20) ?? 0
+            self.pointerToRelocations = data.readLE(UInt32.self, at: offset + 24) ?? 0
+            self.pointerToLinenumbers = data.readLE(UInt32.self, at: offset + 28) ?? 0
+            self.numberOfRelocations = data.readLE(UInt16.self, at: offset + 32) ?? 0
+            self.numberOfLineNumbers = data.readLE(UInt16.self, at: offset + 34) ?? 0
+            self.characteristics = data.readLE(UInt32.self, at: offset + 36) ?? 0
         }
     }
 }

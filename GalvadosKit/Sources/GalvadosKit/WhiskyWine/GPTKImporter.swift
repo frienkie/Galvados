@@ -96,9 +96,6 @@ public enum GPTKImporter {
     /// no d3d9 forwarder.
     static let forwarderDLLNames = ["d3d10.dll", "d3d11.dll", "d3d12.dll", "dxgi.dll"]
 
-    /// Apple's NVIDIA bridges.
-    static let nvidiaBridgeDLLNames = ["nvapi64.dll", "nvngx-on-metalfx.dll"]
-
     /// Apple's NVAPI, deployed under the name it ships as.
     static let nvapiBridgeName = "nvapi64.dll"
     /// Its unix half, sharing the payload's dylib like every other bridge.

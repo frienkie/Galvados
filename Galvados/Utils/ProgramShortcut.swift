@@ -91,32 +91,40 @@ class ProgramShortcut {
         }
     }
 
-    @MainActor
     private static func composeShortcutIcon(for programURL: URL) async -> NSImage? {
-        if let peIcon = try? PEFile(url: programURL).bestIcon(), peIcon.isValid {
-            let size = NSSize(width: 512, height: 512)
-            let composite = NSImage(size: size)
-            composite.lockFocus()
-            let iconScale = 0.9
-            let badgeScale = 0.4
-            let iconRect = NSRect(
-                x: (size.width - size.width * iconScale) / 2.0,
-                y: (size.height - size.height * iconScale) / 2.0,
-                width: size.width * iconScale,
-                height: size.height * iconScale
-            )
-            peIcon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            if let appBadge = NSApp.applicationIconImage {
-                let badgeRect = NSRect(
-                    x: size.width - size.width * badgeScale,
-                    y: 0,
-                    width: size.width * badgeScale,
-                    height: size.height * badgeScale
-                )
-                appBadge.draw(in: badgeRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        let peIcon = await Task.detached(priority: .utility) { () -> NSImage? in
+            guard let icon = try? PEFile(url: programURL).bestIcon(), icon.isValid else {
+                return nil
             }
-            composite.unlockFocus()
-            return composite
+            return icon
+        }.value
+
+        if let peIcon {
+            return await MainActor.run {
+                let size = NSSize(width: 512, height: 512)
+                let composite = NSImage(size: size)
+                composite.lockFocus()
+                let iconScale = 0.9
+                let badgeScale = 0.4
+                let iconRect = NSRect(
+                    x: (size.width - size.width * iconScale) / 2.0,
+                    y: (size.height - size.height * iconScale) / 2.0,
+                    width: size.width * iconScale,
+                    height: size.height * iconScale
+                )
+                peIcon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                if let appBadge = NSApp.applicationIconImage {
+                    let badgeRect = NSRect(
+                        x: size.width - size.width * badgeScale,
+                        y: 0,
+                        width: size.width * badgeScale,
+                        height: size.height * badgeScale
+                    )
+                    appBadge.draw(in: badgeRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                }
+                composite.unlockFocus()
+                return composite
+            }
         }
 
         let request = QLThumbnailGenerator.Request(
@@ -128,6 +136,6 @@ class ProgramShortcut {
         if let thumbnail = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
             return thumbnail.nsImage
         }
-        return NSApp.applicationIconImage
+        return await NSApp.applicationIconImage
     }
 }

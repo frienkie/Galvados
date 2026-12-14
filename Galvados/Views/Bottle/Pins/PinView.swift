@@ -28,17 +28,37 @@ enum CoverImageCache {
         return cache
     }()
 
-    static func image(for url: URL) -> NSImage? {
+    /// 纯内存读取缓存封面，不在视图渲染路径触发磁盘 I/O
+    static func cachedImage(for url: URL) -> NSImage? {
+        cache.object(forKey: url as NSURL)
+    }
+
+    static func invalidate(for url: URL) {
+        cache.removeObject(forKey: url as NSURL)
+    }
+
+    /// 异步检查并解码本地封面图片后回填内存缓存
+    static func loadImage(for url: URL) async -> NSImage? {
         let key = url as NSURL
         if let cached = cache.object(forKey: key) {
             return cached
         }
-        guard let loaded = NSImage(contentsOf: url) else {
-            return nil
+        let loaded = await Task.detached(priority: .utility) {
+            guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
+                return nil as NSImage?
+            }
+            return NSImage(contentsOf: url)
+        }.value
+        if let loaded {
+            cache.setObject(loaded, forKey: key)
         }
-        cache.setObject(loaded, forKey: key)
         return loaded
     }
+}
+
+private struct PinCoverTaskKey: Equatable {
+    let localURL: URL?
+    let remoteCoverURL: String?
 }
 
 struct PinView: View {
@@ -49,6 +69,7 @@ struct PinView: View {
     @Binding var path: NavigationPath
     var onEdit: (PinnedEntry) -> Void
 
+    @State private var localCoverImage: NSImage?
     @State private var peIcon: Image?
     @State private var isHovering: Bool = false
     @State private var opening: Bool = false
@@ -72,11 +93,7 @@ struct PinView: View {
         bottle.settings.pins.first(where: { $0.url == entry.program.url }) ?? entry.pin
     }
 
-    private var metadata: GameMetadata? {
-        currentPin.metadata
-    }
-
-    private var subtitleText: String {
+    private func subtitleText(metadata: GameMetadata?) -> String {
         if let dev = metadata?.developer, !dev.isEmpty {
             return dev
         }
@@ -87,20 +104,26 @@ struct PinView: View {
     }
 
     var body: some View {
+        let pin = currentPin
+        let metadata = pin.metadata
+        let candidateCoverURL = bottle.localCoverCandidateURL(for: pin)
+        let displayedLocalImage = candidateCoverURL.flatMap { CoverImageCache.cachedImage(for: $0) }
+            ?? (candidateCoverURL != nil ? localCoverImage : nil)
+
         VStack(alignment: .leading, spacing: 8) {
-            coverPoster
+            coverPoster(localImage: displayedLocalImage, metadata: metadata)
                 .shadow(color: .black.opacity(isHovering ? 0.28 : 0.12), radius: isHovering ? 10 : 4, y: 4)
                 .scaleEffect(opening ? 1.08 : (isHovering ? 1.03 : 1.0))
                 .opacity(opening ? 0.5 : 1.0)
 
             VStack(alignment: .center, spacing: 2) {
-                Text(currentPin.name)
+                Text(pin.name)
                     .font(.headline)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .help(currentPin.name)
+                    .help(pin.name)
 
-                Text(subtitleText)
+                Text(subtitleText(metadata: metadata))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -142,21 +165,21 @@ struct PinView: View {
             }
             .labelStyle(.titleAndIcon)
         }
-        .task {
-            await loadExecutableIconIfNeeded()
+        .task(id: PinCoverTaskKey(localURL: candidateCoverURL, remoteCoverURL: metadata?.coverURL)) {
+            await loadCoverAndFallbackIcon(localURL: candidateCoverURL, remoteCoverURL: metadata?.coverURL)
         }
     }
 
     @ViewBuilder
-    private var coverPoster: some View {
+    private func coverPoster(localImage: NSImage?, metadata: GameMetadata?) -> some View {
         Color.clear
             .aspectRatio(3.0 / 4.0, contentMode: .fit)
             .overlay {
-                posterBackground
+                posterBackground(localImage: localImage, metadata: metadata)
             }
             .clipped()
             .overlay {
-                posterBadges
+                posterBadges(metadata: metadata)
             }
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(
@@ -167,10 +190,9 @@ struct PinView: View {
     }
 
     @ViewBuilder
-    private var posterBackground: some View {
-        if let localURL = bottle.localCoverURL(for: currentPin),
-           let nsImage = CoverImageCache.image(for: localURL) {
-            Image(nsImage: nsImage)
+    private func posterBackground(localImage: NSImage?, metadata: GameMetadata?) -> some View {
+        if let localImage {
+            Image(nsImage: localImage)
                 .resizable()
                 .scaledToFill()
         } else if let remoteStr = metadata?.coverURL, let remoteURL = URL(string: remoteStr) {
@@ -214,7 +236,7 @@ struct PinView: View {
     }
 
     @ViewBuilder
-    private var posterBadges: some View {
+    private func posterBadges(metadata: GameMetadata?) -> some View {
         VStack {
             HStack {
                 Spacer()
@@ -260,21 +282,32 @@ struct PinView: View {
         .padding(8)
     }
 
-    private func loadExecutableIconIfNeeded() async {
-        guard bottle.localCoverURL(for: currentPin) == nil,
-              metadata?.coverURL == nil else {
-            return
+    private func loadCoverAndFallbackIcon(localURL: URL?, remoteCoverURL: String?) async {
+        if let localURL {
+            let loaded = await CoverImageCache.loadImage(for: localURL)
+            guard !Task.isCancelled else { return }
+            localCoverImage = loaded
+            if loaded != nil {
+                return
+            }
+        } else {
+            localCoverImage = nil
         }
+
+        guard remoteCoverURL == nil, peIcon == nil else { return }
         let targetProgram = entry.program
-        let task = Task.detached(priority: .utility) {
+        let loadedIcon = await Task.detached(priority: .utility) { () -> NSImage? in
             guard let peFile = targetProgram.peFile,
                   let image = peFile.bestIcon(),
                   image.isValid else {
-                return nil as Image?
+                return nil
             }
-            return Image(nsImage: image)
+            return image
+        }.value
+        guard !Task.isCancelled else { return }
+        if let loadedIcon {
+            self.peIcon = Image(nsImage: loadedIcon)
         }
-        self.peIcon = await task.value
     }
 
     private func runProgram() {

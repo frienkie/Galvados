@@ -43,7 +43,10 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
     public let url: URL
     private let metadataURL: URL
     @Published public var settings: BottleSettings {
-        didSet { saveSettings() }
+        didSet {
+            guard settings != oldValue else { return }
+            saveSettings()
+        }
     }
     @Published public var programs: [Program] = []
     @Published public var inFlight: Bool = false
@@ -54,16 +57,30 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
         url.appending(path: "MetadataCovers")
     }
 
-    /// 返回钉选程序对应的本地缓存封面 URL（若文件存在）
-    public func localCoverURL(for pin: PinnedProgram) -> URL? {
+    /// 返回钉选程序对应的本地缓存封面候选路径（不访问文件系统）
+    public func localCoverCandidateURL(for pin: PinnedProgram) -> URL? {
         guard let fileName = pin.metadata?.localCoverFileName, !fileName.isEmpty else {
             return nil
         }
-        let coverURL = coversFolderURL.appending(path: fileName)
-        guard FileManager.default.fileExists(atPath: coverURL.path(percentEncoded: false)) else {
+        return coversFolderURL.appending(path: fileName)
+    }
+
+    /// 返回钉选程序对应的本地缓存封面 URL（若文件存在）
+    public func localCoverURL(for pin: PinnedProgram) -> URL? {
+        guard let coverURL = localCoverCandidateURL(for: pin),
+              FileManager.default.fileExists(atPath: coverURL.path(percentEncoded: false)) else {
             return nil
         }
         return coverURL
+    }
+
+    /// 批量更新容器设置，仅在内容变化时同步写盘一次
+    public func updateSettings(_ mutate: (inout BottleSettings) -> Void) {
+        var updated = settings
+        mutate(&updated)
+        if updated != settings {
+            settings = updated
+        }
     }
 
     /// 更新指定程序路径对应的钉选名称与游戏元数据
@@ -71,10 +88,10 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
         guard let index = settings.pins.firstIndex(where: { $0.url == programURL }) else {
             return
         }
-        var updated = settings
-        updated.pins[index].name = name
-        updated.pins[index].metadata = metadata
-        settings = updated
+        updateSettings { updated in
+            updated.pins[index].name = name
+            updated.pins[index].metadata = metadata
+        }
     }
 
     /// All pins with their associated programs
@@ -86,7 +103,7 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
         }
     }
 
-    public init(bottleUrl: URL, inFlight: Bool = false, isAvailable: Bool = false) {
+    public init(bottleUrl: URL, inFlight: Bool = false, isAvailable: Bool = false, loadPrograms: Bool = true) {
         let metadataURL = bottleUrl.appending(path: "Metadata").appendingPathExtension("plist")
         self.url = bottleUrl
         self.inFlight = inFlight
@@ -107,32 +124,37 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
             }
         }
 
-        // Get rid of duplicates and pins that reference removed files
-        var found: Set<URL> = []
-        let originalPinCount = loadedSettings.pins.count
-        loadedSettings.pins = loadedSettings.pins.filter { pin in
-            guard let url = pin.url else { return false }
-            guard !found.contains(url) else { return false }
-            found.insert(url)
-            let urlPath = url.path(percentEncoded: false)
-            let volume: URL?
-            do {
-                volume = try url.resourceValues(forKeys: [.volumeURLKey]).volume ?? nil
-            } catch {
-                volume = nil
+        if loadPrograms {
+            // Get rid of duplicates and pins that reference removed files
+            var found: Set<URL> = []
+            let originalPinCount = loadedSettings.pins.count
+            loadedSettings.pins = loadedSettings.pins.filter { pin in
+                guard let url = pin.url else { return false }
+                guard !found.contains(url) else { return false }
+                found.insert(url)
+                let urlPath = url.path(percentEncoded: false)
+                let volume: URL?
+                do {
+                    volume = try url.resourceValues(forKeys: [.volumeURLKey]).volume ?? nil
+                } catch {
+                    volume = nil
+                }
+                let legallyRemoved = pin.removable && volume == nil
+                return FileManager.default.fileExists(atPath: urlPath) || legallyRemoved
             }
-            let legallyRemoved = pin.removable && volume == nil
-            return FileManager.default.fileExists(atPath: urlPath) || legallyRemoved
-        }
 
-        self._settings = Published(initialValue: loadedSettings)
-        if isAvailable && !inFlight && loadedSettings.pins.count != originalPinCount {
-            saveSettings()
-        }
+            self._settings = Published(initialValue: loadedSettings)
+            if isAvailable && !inFlight && loadedSettings.pins.count != originalPinCount {
+                saveSettings()
+            }
 
-        self.programs = loadedSettings.pins
-            .compactMap(\.url)
-            .map { Program(url: $0, bottle: self) }
+            self.programs = loadedSettings.pins
+                .compactMap(\.url)
+                .map { Program(url: $0, bottle: self, pinned: true) }
+        } else {
+            self._settings = Published(initialValue: loadedSettings)
+            self.programs = []
+        }
     }
 
     /// Encode and save the bottle settings

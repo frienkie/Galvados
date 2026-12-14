@@ -60,15 +60,15 @@ extension Program {
                 }
             } catch {
                 let didEnd = self.endLaunchDebounce(generation: launchGeneration)
-                await MainActor.run {
-                    if didEnd {
-                        self.isLaunching = false
+                    await MainActor.run {
+                        if didEnd {
+                            self.isLaunching = false
+                        }
+                        self.showRunError(error)
                     }
-                    self.showRunError(message: error.localizedDescription)
                 }
             }
         }
-    }
 
     public func generateTerminalCommand() -> String {
         return Wine.generateRunCommand(
@@ -92,14 +92,38 @@ extension Program {
         }
     }
 
+    @MainActor private func showRunError(_ error: Error) {
+        NSAlert.wineLaunchError(error, programName: self.url.lastPathComponent).runModal()
+    }
+
     @MainActor private func showRunError(message: String) {
         let alert = NSAlert()
         alert.messageText = String(localized: "alert.message")
         alert.informativeText = String(localized: "alert.info")
-        + " \(self.url.lastPathComponent): "
-        + message
+            + " \(self.url.lastPathComponent): "
+            + message
         alert.alertStyle = .critical
         alert.addButton(withTitle: String(localized: "button.ok"))
         alert.runModal()
+    }
+}
+
+extension NSAlert {
+    /// 统一构建程序启动报错弹窗，针对不同图形后端双开冲突显示独立提示
+    @MainActor
+    public static func wineLaunchError(_ error: Error, programName: String) -> NSAlert {
+        let alert = NSAlert()
+        if let launchError = error as? WineLaunchError, let title = launchError.alertTitle {
+            alert.messageText = title
+            alert.informativeText = launchError.localizedDescription
+        } else {
+            alert.messageText = String(localized: "alert.message")
+            alert.informativeText = String(localized: "alert.info")
+                + " \(programName): "
+                + error.localizedDescription
+        }
+        alert.alertStyle = .critical
+        alert.addButton(withTitle: String(localized: "button.ok"))
+        return alert
     }
 }

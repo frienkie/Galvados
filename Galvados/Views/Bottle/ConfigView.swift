@@ -30,6 +30,7 @@ enum LoadingState {
 struct ConfigView: View {
     // 静态缓存硬件 DXR 支持检测，避免 SwiftUI 每次重绘重复获取 Metal 默认设备
     private static let deviceSupportsDXR: Bool = MTLCreateSystemDefaultDevice()?.supportsFamily(.apple9) ?? false
+    private static let buildVersionFormatter = NumberFormatter()
 
     @ObservedObject var bottle: Bottle
     @State private var buildVersion: Int = 0
@@ -44,7 +45,6 @@ struct ConfigView: View {
     @State private var dpiConfigLoadingState: LoadingState = .loading
     @State private var dpiSheetPresented: Bool = false
     @State private var showWinetricksSheet: Bool = false
-    @State private var d3dMetalReadiness: D3DMetalReadiness = D3DMetalReadiness.current()
     @AppStorage("wineSectionExpanded") private var wineSectionExpanded: Bool = true
     @AppStorage("dxvkSectionExpanded") private var dxvkSectionExpanded: Bool = true
     @AppStorage("metalSectionExpanded") private var metalSectionExpanded: Bool = true
@@ -70,7 +70,7 @@ struct ConfigView: View {
                     }
                 }
                 SettingItemView(title: "config.buildVersion", loadingState: buildVersionLoadingState) {
-                    TextField("config.buildVersion", value: $buildVersion, formatter: NumberFormatter())
+                    TextField("config.buildVersion", value: $buildVersion, formatter: Self.buildVersionFormatter)
                         .multilineTextAlignment(.trailing)
                         .textFieldStyle(PlainTextFieldStyle())
                         .onSubmit {
@@ -139,40 +139,15 @@ struct ConfigView: View {
                 }
             }
             Section("config.title.dxvk", isExpanded: $dxvkSectionExpanded) {
-                Picker("config.graphicsBackend", selection: $bottle.settings.graphicsBackend) {
-                    ForEach(GraphicsBackend.allCases, id: \.self) { backend in
-                        Text(backend.pretty()).tag(backend)
-                    }
-                }
-                if (bottle.settings.graphicsBackend == .d3dMetal && !d3dMetalReadiness.isAvailable)
-                    || d3dMetalReadiness == .engineNotCapable {
-                    HStack(alignment: .firstTextBaseline) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
-                            .font(.subheadline)
-                        Text(d3dMetalWarningKey)
-                            .fontWeight(.light)
-                            .font(.subheadline)
-                        Spacer()
-                        if d3dMetalReadiness.needsPayload || d3dMetalReadiness == .payloadNotDeployed {
-                            SettingsLink {
-                                Text("settings.gptk.openSettings")
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                }
                 Toggle(isOn: $bottle.settings.dxvkAsync) {
                     Text("config.dxvk.async")
                 }
-                .disabled(bottle.settings.graphicsBackend != .dxvk)
                 Picker("config.dxvkHud", selection: $bottle.settings.dxvkHud) {
                     Text("config.dxvkHud.full").tag(DXVKHUD.full)
                     Text("config.dxvkHud.partial").tag(DXVKHUD.partial)
                     Text("config.dxvkHud.fps").tag(DXVKHUD.fps)
                     Text("config.dxvkHud.off").tag(DXVKHUD.off)
                 }
-                .disabled(bottle.settings.graphicsBackend != .dxvk)
             }
             Section("config.title.metal", isExpanded: $metalSectionExpanded) {
                 Toggle(isOn: $bottle.settings.metalHud) {
@@ -188,28 +163,25 @@ struct ConfigView: View {
                         Text("config.dxr.info")
                     }
                 }
-                if bottle.settings.graphicsBackend == .d3dMetal {
-                    Toggle(isOn: $bottle.settings.metalFX) {
-                        Text("config.metalFX")
-                        Text("config.metalFX.info")
-                    }
-                    Toggle(isOn: $bottle.settings.metal4Enabled) {
-                        Text("config.metal4")
-                        Text("config.metal4.info")
-                    }
-                    Toggle(isOn: $bottle.settings.frameGeneration) {
-                        Text("config.frameGeneration")
-                        Text("config.frameGeneration.info")
-                    }
-                    .disabled(!bottle.settings.metalFX)
+                Toggle(isOn: $bottle.settings.metalFX) {
+                    Text("config.metalFX")
+                    Text("config.metalFX.info")
                 }
+                Toggle(isOn: $bottle.settings.metal4Enabled) {
+                    Text("config.metal4")
+                    Text("config.metal4.info")
+                }
+                Toggle(isOn: $bottle.settings.frameGeneration) {
+                    Text("config.frameGeneration")
+                    Text("config.frameGeneration.info")
+                }
+                .disabled(!bottle.settings.metalFX)
             }
         }
         .formStyle(.grouped)
         .animation(.whiskyDefault, value: wineSectionExpanded)
         .animation(.whiskyDefault, value: dxvkSectionExpanded)
         .animation(.whiskyDefault, value: metalSectionExpanded)
-        .animation(.whiskyDefault, value: bottle.settings.graphicsBackend)
         .bottomBar {
             HStack {
                 Button("button.cDrive") {
@@ -236,7 +208,9 @@ struct ConfigView: View {
                                     try await Wine.runProgram(at: url, bottle: bottle)
                                 }
                             } catch {
-                                print("Failed to run command: \(error)")
+                                await MainActor.run {
+                                    _ = NSAlert.wineLaunchError(error, programName: url.lastPathComponent).runModal()
+                                }
                             }
                         }
                     }
@@ -277,7 +251,6 @@ struct ConfigView: View {
         }
         .navigationTitle("\(bottle.settings.name) - \(String(localized: "sidebar.containerSettings"))")
         .onAppear {
-            d3dMetalReadiness = D3DMetalReadiness.current()
             lastSavedWinVersion = bottle.settings.windowsVersion
             winVersionLoadingState = .success
 
@@ -348,26 +321,6 @@ struct ConfigView: View {
                     }
                 }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .gptkStateDidChange)) { _ in
-            d3dMetalReadiness = D3DMetalReadiness.current()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            d3dMetalReadiness = D3DMetalReadiness.current()
-        }
-    }
-
-    private var d3dMetalWarningKey: LocalizedStringKey {
-        guard bottle.settings.graphicsBackend == .d3dMetal else {
-            return "config.d3dMetal.warning.needsEngine"
-        }
-        switch d3dMetalReadiness {
-        case .engineNotCapable, .payloadAndEngineMissing:
-            return "config.d3dMetal.warning.needsEngine"
-        case .payloadNotDeployed:
-            return "config.d3dMetal.warning.needsSetup"
-        case .payloadMissing, .available:
-            return "config.d3dMetal.warning.needsPayload"
         }
     }
 
@@ -459,9 +412,6 @@ struct SettingItemView<Content: View>: View {
     let loadingState: LoadingState
     @ViewBuilder var content: () -> Content
 
-    @Namespace private var viewId
-    @Namespace private var progressViewId
-
     var body: some View {
         HStack {
             Text(String(localized: title))
@@ -474,11 +424,9 @@ struct SettingItemView<Content: View>: View {
                     ProgressView()
                         .progressViewStyle(.circular)
                         .controlSize(.small)
-                        .matchedGeometryEffect(id: progressViewId, in: viewId)
                 case .success:
                     content()
                         .labelsHidden()
-                        .disabled(loadingState != .success)
                 case .failed:
                     Text("config.notAvailable")
                         .font(.caption).foregroundStyle(.red)

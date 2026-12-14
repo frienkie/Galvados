@@ -104,12 +104,13 @@ public struct SharedSaveSettings: Codable, Sendable {
         let targets = locations.map(Self.canonical)
         let options = [Self.canonical(effectiveRoot)] + targets
         let home = Self.canonical(FileManager.default.homeDirectoryForCurrentUser)
-        let managedAreas = [Self.stateDirectory, BottleData.defaultBottleDir, WhiskyWineInstaller.libraryFolder,
-                            BottleData.bottleEntriesDir]
-            + BottleData.registeredBottlePathsForSharedSaves() + (bottle.map { [$0] } ?? [])
+        let managedAreas = ([Self.stateDirectory, BottleData.defaultBottleDir, WhiskyWineInstaller.libraryFolder,
+                             BottleData.bottleEntriesDir]
+            + BottleData.registeredBottlePathsForSharedSaves() + (bottle.map { [$0] } ?? []))
+            .map(Self.canonical)
         for option in options {
             guard !Self.contains(home, in: option),
-                  !managedAreas.contains(where: { Self.overlap(option, Self.canonical($0)) }) else {
+                  !managedAreas.contains(where: { Self.overlap(option, $0) }) else {
                 throw SharedSaveError.invalidFolder
             }
         }
@@ -123,7 +124,7 @@ public struct SharedSaveSettings: Codable, Sendable {
             for old in history.map(Self.canonical) where old != target {
                 guard !Self.contains(home, in: old), !Self.overlap(old, target),
                       !targets.contains(where: { Self.overlap(old, $0) }),
-                      !managedAreas.contains(where: { Self.overlap(old, Self.canonical($0)) }) else {
+                      !managedAreas.contains(where: { Self.overlap(old, $0) }) else {
                     throw SharedSaveError.invalidFolder
                 }
             }

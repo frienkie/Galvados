@@ -27,7 +27,6 @@ private let bottleVMLogger = Logger(subsystem: Bundle.galvadosBundleIdentifier, 
 
 enum BottleCreationError: LocalizedError, Equatable {
     case directoryCreationFailed
-    case metadataCreationFailed
     case wineVersionChangeFailed
     case persistenceSaveFailed
     /// The Wine runtime (WhiskyWine) is not installed, so the prefix can't be
@@ -42,8 +41,6 @@ enum BottleCreationError: LocalizedError, Equatable {
         switch self {
         case .directoryCreationFailed:
             return String(localized: "bottle.creation.error.directoryCreationFailed")
-        case .metadataCreationFailed:
-            return String(localized: "bottle.creation.error.metadataCreationFailed")
         case .wineVersionChangeFailed:
             return String(localized: "bottle.creation.error.wineVersionChangeFailed")
         case .persistenceSaveFailed:
@@ -86,10 +83,6 @@ final class BottleVM: ObservableObject, @unchecked Sendable {
         for oldBottle in previousBottles {
             oldBottle.programs.removeAll()
         }
-    }
-
-    func countActive() -> Int {
-        return bottles.filter { $0.isAvailable == true }.count
     }
 
     func createNewBottle(bottleName: String, winVersion: WinVersion, bottleURL: URL) -> URL {
@@ -185,8 +178,10 @@ final class BottleVM: ObservableObject, @unchecked Sendable {
 
     private func configureBottle(_ bottle: Bottle, request: BottleCreationRequest) async throws {
         await MainActor.run {
-            bottle.settings.windowsVersion = request.winVersion
-            bottle.settings.name = request.bottleName
+            bottle.updateSettings { settings in
+                settings.windowsVersion = request.winVersion
+                settings.name = request.bottleName
+            }
         }
 
         do {

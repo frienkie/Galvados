@@ -21,7 +21,7 @@ import Foundation
 /// The type of the ``ResourceDirectoryEntry``
 ///
 /// Only applicable to ``ResourceDirectoryEntry`` with an ID
-public enum ResourceType: UInt32, CaseIterable, Hashable, Equatable {
+public enum ResourceType: UInt32, Hashable, Equatable {
     case unknown
     // We only care about icon and version info
     case icon = 3

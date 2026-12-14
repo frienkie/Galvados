@@ -22,7 +22,6 @@ import GalvadosKit
 struct WhiskyWineInstallView: View {
     @State var installing: Bool = true
     @State var installError: String?
-    @Binding var path: [SetupStage]
     @Binding var showSetup: Bool
 
     var body: some View {

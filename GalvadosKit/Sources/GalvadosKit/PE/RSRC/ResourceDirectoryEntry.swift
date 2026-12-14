@@ -26,13 +26,10 @@ public enum ResourceDirectoryEntry {
         public let type: ResourceType
         private let rawOffset: UInt32
 
-        init(handle: FileHandle, offset: UInt64) {
-            var offset = offset
-            let rawType = handle.extract(UInt32.self, offset: offset) ?? 0
+        init(data: Data, offset: Int) {
+            let rawType = data.readLE(UInt32.self, at: offset) ?? 0
             self.type = ResourceType(rawValue: rawType) ?? .unknown
-            offset += 4
-            self.rawOffset = handle.extract(UInt32.self, offset: offset) ?? 0
-            offset += 4
+            self.rawOffset = data.readLE(UInt32.self, at: offset + 4) ?? 0
         }
 
         /// Check if the entry is a directory entry

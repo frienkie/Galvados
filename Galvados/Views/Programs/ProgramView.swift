@@ -34,13 +34,39 @@ struct ProgramView: View {
     @State private var confirmWrapperRemoval = false
     @State private var detectingWinetricks = false
     @State private var detectedWinetricksItem: DetectedWinetricksItem?
+    @State private var detectedBackend: GraphicsBackend?
+    @State private var d3dMetalReadiness: D3DMetalReadiness = .available
+    @State private var backendRefreshTask: Task<Void, Never>?
+    @State private var argumentsDraft: String
+    @State private var argumentsSyncTask: Task<Void, Never>?
+    @State private var envFlushHandle = EnvironmentFlushHandle()
     @AppStorage("configSectionExapnded") private var configSectionExpanded: Bool = true
     @AppStorage("envArgsSectionExpanded") private var envArgsSectionExpanded: Bool = true
 
+    init(program: Program) {
+        self.program = program
+        self._argumentsDraft = State(initialValue: program.settings.arguments)
+    }
+
     private var supportsWrapperInstallation: Bool { program.url.pathExtension.lowercased() == "exe" }
+    private var effectiveSelectedBackend: GraphicsBackend? {
+        program.graphicsBackend.explicitBackend ?? detectedBackend
+    }
+
+    private var d3dMetalWarningKey: LocalizedStringKey {
+        switch d3dMetalReadiness {
+        case .engineNotCapable, .payloadAndEngineMissing:
+            return "config.d3dMetal.warning.needsEngine"
+        case .payloadNotDeployed:
+            return "config.d3dMetal.warning.needsSetup"
+        case .payloadMissing, .available:
+            return "config.d3dMetal.warning.needsPayload"
+        }
+    }
 
     private func checkForWrapper(reportResult: Bool) {
         guard !checkingWrapper, !program.isLaunching else { return }
+        flushPendingEdits()
         let executable = program.url
         let shouldInstall = program.enhancedCompatibilityMode && program.installGraphicsWrappers
         let environment = program.generateEnvironment()
@@ -180,19 +206,34 @@ struct ProgramView: View {
                         Text(locale.pretty()).id(locale)
                     }
                 }
-                VStack {
-                    HStack {
-                        Text("program.args")
-                        Spacer()
+                Picker("config.graphicsBackend", selection: $program.graphicsBackend) {
+                    ForEach(ProgramGraphicsBackend.allCases, id: \.self) { backend in
+                        Text(backend.pretty()).tag(backend)
                     }
-                    TextField("program.args", text: $program.settings.arguments)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(.body, design: .monospaced))
-                        .labelsHidden()
                 }
-            }
-            EnvironmentArgView(program: program, isExpanded: $envArgsSectionExpanded)
-            Section {
+                .disabled(program.isLaunching)
+                if program.graphicsBackend == .auto, let detectedBackend {
+                    Text(String(format: String(localized: "program.graphicsBackend.detected"), detectedBackend.pretty()))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if effectiveSelectedBackend == .d3dMetal, !d3dMetalReadiness.isAvailable {
+                    HStack(alignment: .firstTextBaseline) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .symbolRenderingMode(.multicolor)
+                            .font(.subheadline)
+                        Text(d3dMetalWarningKey)
+                            .fontWeight(.light)
+                            .font(.subheadline)
+                        Spacer()
+                        if d3dMetalReadiness.needsPayload || d3dMetalReadiness == .payloadNotDeployed {
+                            SettingsLink {
+                                Text("settings.gptk.openSettings")
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
                 Toggle("program.enhancedCompatibilityMode", isOn: Binding(
                     get: { program.enhancedCompatibilityMode },
                     set: { enabled in
@@ -256,6 +297,25 @@ struct ProgramView: View {
                     }
                 }
             }
+            Section {
+                VStack {
+                    HStack {
+                        Text("program.args")
+                        Spacer()
+                    }
+                    TextField("program.args", text: $argumentsDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                        .labelsHidden()
+                        .onChange(of: argumentsDraft) {
+                            scheduleArgumentsSync()
+                        }
+                        .onSubmit {
+                            flushPendingEdits()
+                        }
+                }
+            }
+            EnvironmentArgView(program: program, isExpanded: $envArgsSectionExpanded, flushHandle: envFlushHandle)
         }
         .sheet(item: $detectedWinetricksItem) { item in
             WinetricksDetectionSheet(
@@ -289,6 +349,7 @@ struct ProgramView: View {
                     NSWorkspace.shared.activateFileViewerSelecting([program.url])
                 }
                 Button("button.createShortcut") {
+                    flushPendingEdits()
                     let panel = NSSavePanel()
                     let applicationDir = FileManager.default.urls(for: .applicationDirectory, in: .localDomainMask)[0]
                     let name = program.name.replacingOccurrences(of: ".exe", with: "")
@@ -310,6 +371,7 @@ struct ProgramView: View {
                     }
                 }
                 Button("button.run") {
+                    flushPendingEdits()
                     program.run()
                 }
                 .disabled(program.isLaunching || checkingWrapper)
@@ -345,11 +407,88 @@ struct ProgramView: View {
         .animation(.whiskyDefault, value: envArgsSectionExpanded)
         .task {
             let targetProgram = program
-            let fetchedImage = await Task.detached(priority: .utility) {
+            async let readinessTask = Task.detached(priority: .utility) {
+                D3DMetalReadiness.current()
+            }.value
+            async let iconTask: NSImage? = Task.detached(priority: .utility) {
                 targetProgram.peFile?.bestIcon()
             }.value
+            async let backendTask: GraphicsBackend? = targetProgram.graphicsBackend == .auto
+                ? Task.detached(priority: .utility) {
+                    Wine.recommendGraphicsBackend(for: targetProgram.url)
+                }.value
+                : nil
+            let (readiness, fetchedImage, recommended) = await (readinessTask, iconTask, backendTask)
+            guard !Task.isCancelled else { return }
+            d3dMetalReadiness = readiness
             if let fetchedImage {
                 self.cachedIconImage = Image(nsImage: fetchedImage)
+            }
+            if let recommended {
+                self.detectedBackend = recommended
+            }
+        }
+        .onChange(of: program.graphicsBackend) { _, newValue in
+            if newValue == .auto, detectedBackend == nil {
+                refreshBackendDetection()
+            }
+        }
+        .onChange(of: program.settings.arguments) { _, newValue in
+            if newValue != argumentsDraft {
+                argumentsDraft = newValue
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gptkStateDidChange)) { _ in
+            refreshBackendDetection()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshBackendDetection()
+        }
+        .onDisappear {
+            backendRefreshTask?.cancel()
+            flushPendingEdits()
+        }
+    }
+
+    private func scheduleArgumentsSync() {
+        argumentsSyncTask?.cancel()
+        let snapshot = argumentsDraft
+        argumentsSyncTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            if program.settings.arguments != snapshot {
+                program.settings.arguments = snapshot
+            }
+        }
+    }
+
+    private func flushPendingEdits() {
+        argumentsSyncTask?.cancel()
+        argumentsSyncTask = nil
+        if program.settings.arguments != argumentsDraft {
+            program.settings.arguments = argumentsDraft
+        }
+        envFlushHandle.flush?()
+    }
+
+    private func refreshBackendDetection() {
+        backendRefreshTask?.cancel()
+        let programURL = program.url
+        let needsBackendDetection = program.graphicsBackend == .auto
+        backendRefreshTask = Task {
+            async let readinessTask = Task.detached(priority: .utility) {
+                D3DMetalReadiness.current()
+            }.value
+            async let backendTask: GraphicsBackend? = needsBackendDetection
+                ? Task.detached(priority: .utility) {
+                    Wine.recommendGraphicsBackend(for: programURL)
+                }.value
+                : nil
+            let (readiness, recommended) = await (readinessTask, backendTask)
+            guard !Task.isCancelled else { return }
+            d3dMetalReadiness = readiness
+            if let recommended {
+                detectedBackend = recommended
             }
         }
     }

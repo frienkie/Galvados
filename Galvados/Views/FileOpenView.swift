@@ -86,7 +86,9 @@ struct FileOpenView: View {
                         try await Wine.runProgram(at: fileURL, bottle: bottle)
                     }
                 } catch {
-                    print(error)
+                    await MainActor.run {
+                        _ = NSAlert.wineLaunchError(error, programName: fileURL.lastPathComponent).runModal()
+                    }
                 }
             }
             dismiss()

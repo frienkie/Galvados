@@ -26,25 +26,23 @@ enum SetupStage {
 struct SetupView: View {
     @State private var path: [SetupStage]
     @Binding var showSetup: Bool
-    var firstTime: Bool = true
 
-    init(showSetup: Binding<Bool>, firstTime: Bool = true, autoInstallWine: Bool = false) {
+    init(showSetup: Binding<Bool>, autoInstallWine: Bool = false) {
         self._showSetup = showSetup
-        self.firstTime = firstTime
         self._path = State(initialValue: autoInstallWine ? [.whiskyWineInstall] : [])
     }
 
     var body: some View {
         VStack {
             NavigationStack(path: $path) {
-                WelcomeView(path: $path, showSetup: $showSetup, firstTime: firstTime)
+                WelcomeView(path: $path, showSetup: $showSetup)
                     .navigationBarBackButtonHidden(true)
                     .navigationDestination(for: SetupStage.self) { stage in
                         switch stage {
                         case .rosetta:
                             RosettaView(path: $path, showSetup: $showSetup)
                         case .whiskyWineInstall:
-                            WhiskyWineInstallView(path: $path, showSetup: $showSetup)
+                            WhiskyWineInstallView(showSetup: $showSetup)
                                 .navigationBarBackButtonHidden(true)
                         }
                     }

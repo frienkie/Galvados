@@ -59,8 +59,16 @@ extension GPTKImporter {
         let backup = nvapiPlaceholderBackup(inLibraryFolder: folder)
         let link = nvapiBridgeUnixLink(inLibraryFolder: folder)
 
+        let peNeedsUpdate = !fileManager.contentsEqual(
+            atPath: destination.path(percentEncoded: false),
+            andPath: source.path(percentEncoded: false)
+        )
+        let currentTarget = try? fileManager.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false))
+        let linkNeedsUpdate = currentTarget != unixLinkDestination
+        guard peNeedsUpdate || linkNeedsUpdate else { return }
+
         // 若 PE 尚未替换为 Apple NVAPI，则先备份原占位文件再覆盖；即便 PE 已存在也要继续校验/补齐 unix 软链接
-        if !isNVAPIBridgeInstalled(inLibraryFolder: folder, usingStore: store) {
+        if peNeedsUpdate {
             if fileManager.fileExists(atPath: destination.path(percentEncoded: false)) {
                 if !fileManager.fileExists(atPath: backup.path(percentEncoded: false)) {
                     try fileManager.copyItem(at: destination, to: backup)
@@ -70,11 +78,10 @@ extension GPTKImporter {
             try fileManager.copyItem(at: source, to: destination)
         }
 
-        try fileManager.createDirectory(
-            at: link.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        let currentTarget = try? fileManager.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false))
-        if currentTarget != unixLinkDestination {
+        if linkNeedsUpdate {
+            try fileManager.createDirectory(
+                at: link.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
             try? fileManager.removeItem(at: link)
             try fileManager.createSymbolicLink(
                 atPath: link.path(percentEncoded: false),

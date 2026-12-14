@@ -16,7 +16,6 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
-import CryptoKit
 import Foundation
 import os
 import SwiftUI
@@ -28,6 +27,8 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
     public let bottle: Bottle
     public let url: URL
     public let settingsURL: URL
+    private let compatibilitySettingsURL: URL
+    private var compatibilitySettings: ProgramCompatibilitySettings
 
     public var name: String {
         url.lastPathComponent
@@ -68,11 +69,17 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         }
     }
 
+    @Published public var graphicsBackend: ProgramGraphicsBackend {
+        didSet {
+            guard graphicsBackend != oldValue else { return }
+            updateCompatibilitySettings { $0.graphicsBackend = graphicsBackend }
+        }
+    }
+
     private func updateCompatibilitySettings(_ update: (inout ProgramCompatibilitySettings) -> Void) {
-        var options = ProgramCompatibilitySettings.load(for: url, in: bottle.url)
-        update(&options)
+        update(&compatibilitySettings)
         do {
-            try options.save(for: url, in: bottle.url)
+            try compatibilitySettings.save(to: compatibilitySettingsURL)
         } catch {
             Logger.wineKit.error("Could not save program compatibility settings: \(error.localizedDescription, privacy: .private)")
         }
@@ -116,24 +123,26 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         }
     }
 
-    public init(url: URL, bottle: Bottle) {
+    public init(url: URL, bottle: Bottle, pinned: Bool? = nil) {
         let name = url.lastPathComponent
         self.bottle = bottle
         self.url = url
-        self.pinned = bottle.settings.pins.contains(where: { $0.url == url })
+        self.pinned = pinned ?? bottle.settings.pins.contains(where: { $0.url == url })
 
-        let compatibility = ProgramCompatibilitySettings.load(for: url, in: bottle.url)
+        // 按标准化完整路径哈希命名配置与兼容性文件，只计算一次 SHA256，并保留旧版文件名读取回退
+        let normalizedPath = url.standardizedFileURL.path(percentEncoded: false)
+        let pathIdentifier = normalizedPath.sha256Hex
+        let compatibilityURL = ProgramCompatibilitySettings.fileURL(forPathHash: pathIdentifier, in: bottle.url)
+        self.compatibilitySettingsURL = compatibilityURL
+        let compatibility = ProgramCompatibilitySettings.load(from: compatibilityURL)
+        self.compatibilitySettings = compatibility
         self.enhancedCompatibilityMode = compatibility.isEnabled
         self.emulateModeset = compatibility.emulateModeset ?? false
         self.installGraphicsWrappers = compatibility.installGraphicsWrappers ?? false
         self.installedGraphicsWrapperFiles = compatibility.installedGraphicsWrapperFiles ?? [:]
+        self.graphicsBackend = compatibility.graphicsBackend ?? .auto
 
-        // 按标准化完整路径哈希命名配置文件，防止不同目录同名 exe 相互覆盖，同时保留旧版文件名读取回退
         let settingsFolder = bottle.url.appending(path: "Program Settings")
-        let normalizedPath = url.standardizedFileURL.path(percentEncoded: false)
-        let pathIdentifier = SHA256.hash(data: Data(normalizedPath.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
         let settingsUrl = settingsFolder.appending(path: pathIdentifier).appendingPathExtension("plist")
         let legacySettingsUrl = settingsFolder.appending(path: name).appendingPathExtension("plist")
         self.settingsURL = settingsUrl

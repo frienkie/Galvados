@@ -18,9 +18,7 @@
 
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 import GalvadosKit
-import SemanticVersion
 
 /// 左边栏主功能导航区枚举，默认进入游戏库
 enum SidebarSection: Hashable {
@@ -116,7 +114,7 @@ struct ContentView: View {
         .sheet(isPresented: $showSetup, onDismiss: {
             autoInstallWineUpdate = false
         }, content: {
-            SetupView(showSetup: $showSetup, firstTime: false, autoInstallWine: autoInstallWineUpdate)
+            SetupView(showSetup: $showSetup, autoInstallWine: autoInstallWineUpdate)
         })
         .sheet(item: $openedFileURL) { url in
             FileOpenView(fileURL: url,
@@ -224,7 +222,7 @@ struct ContentView: View {
                 }
                 .id(activeBottle.url)
             }
-        } else if (bottleVM.bottles.isEmpty || bottleVM.countActive() == 0) && bottlesLoaded {
+        } else if bottleVM.bottles.isEmpty && bottlesLoaded {
             VStack(spacing: 12) {
                 Text("main.createFirst")
                 Button {
@@ -301,7 +299,7 @@ struct ContentView: View {
         bottlesLoaded = true
         corruptRegistryBackupURL = bottleVM.bottlesList.corruptRegistryBackupURL
 
-        if !bottleVM.bottles.isEmpty || bottleVM.countActive() != 0 {
+        if !bottleVM.bottles.isEmpty {
             if let bottle = bottleVM.bottles.first(where: { $0.url == selectedBottleURL && $0.isAvailable }) {
                 selected = bottle.url
             } else {

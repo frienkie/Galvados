@@ -55,23 +55,10 @@ extension GPTKImporter {
             .appending(path: "gptk-video").appending(path: interposer.shimFileName)
     }
 
-    static let videoProcessorShimPath = ["lib", "gptk-video", "d3d12shim.dll"]
-    static let videoDeviceDLLName = "d3dmt.dll"
-    static let videoDeviceUnixName = "d3dmt.so"
-    static let videoProcessorSlotName = "d3d12.dll"
-
-    static func videoProcessorShim(inLibraryFolder folder: URL) -> URL {
-        videoProcessorShimPath.reduce(folder.appending(path: "Wine")) { $0.appending(path: $1) }
-    }
-
     static func has(_ interposer: GPTKInterposer, inLibraryFolder folder: URL) -> Bool {
         FileManager.default.fileExists(
             atPath: shim(for: interposer, inLibraryFolder: folder).path(percentEncoded: false)
         )
-    }
-
-    static func hasVideoProcessor(inLibraryFolder folder: URL) -> Bool {
-        has(videoProcessorInterposer, inLibraryFolder: folder)
     }
 
     static func isInstalled(_ interposer: GPTKInterposer, inLibraryFolder folder: URL) -> Bool {
@@ -83,16 +70,16 @@ extension GPTKImporter {
         )
     }
 
-    static func isVideoProcessorInstalled(inLibraryFolder folder: URL) -> Bool {
-        isInstalled(videoProcessorInterposer, inLibraryFolder: folder)
-    }
-
-    static func install(_ interposer: GPTKInterposer, intoLibraryFolder folder: URL) throws {
+    static func install(
+        _ interposer: GPTKInterposer,
+        intoLibraryFolder folder: URL,
+        deployedVersion: String? = nil
+    ) throws {
         let fileManager = FileManager.default
         let shim = shim(for: interposer, inLibraryFolder: folder)
         guard has(interposer, inLibraryFolder: folder) else { return }
         guard !isInstalled(interposer, inLibraryFolder: folder) else { return }
-        let version = deployedPayloadVersion(inLibraryFolder: folder)
+        let version = deployedVersion ?? deployedPayloadVersion(inLibraryFolder: folder)
         guard interposersSupport(payloadVersion: version) else {
             let skipped = "\(interposer.label) interposer for GPTK \(version ?? "an unreadable version")"
             logger.info("Left out the \(skipped, privacy: .public)")
@@ -126,10 +113,6 @@ extension GPTKImporter {
         _ = try fileManager.replaceItemAt(slot, withItemAt: staged)
         let moved = "\(interposer.label): Apple's \(interposer.slotName) is now \(interposer.renamedName)"
         logger.info("Installed \(moved, privacy: .public)")
-    }
-
-    static func installVideoProcessor(intoLibraryFolder folder: URL) throws {
-        try install(videoProcessorInterposer, intoLibraryFolder: folder)
     }
 
     static func remove(
@@ -196,10 +179,6 @@ extension GPTKImporter {
         for interposer in interposers {
             seedPlaceholder(for: interposer, inBottle: bottle, fromLibraryFolder: folder)
         }
-    }
-
-    static func seedVideoDevicePlaceholder(inBottle bottle: URL, fromLibraryFolder folder: URL) {
-        seedPlaceholder(for: videoProcessorInterposer, inBottle: bottle, fromLibraryFolder: folder)
     }
 
     // MARK: - The rename

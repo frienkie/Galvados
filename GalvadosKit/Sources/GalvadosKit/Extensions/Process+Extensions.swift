@@ -37,13 +37,22 @@ private final class PipeLineBuffer: Sendable {
         return storage.withLock { buffer in
             buffer.append(data)
             var lines: [String] = []
-            while let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                var lineData = buffer.subdata(in: buffer.startIndex..<newlineIndex)
-                buffer.removeSubrange(buffer.startIndex...newlineIndex)
-                if lineData.last == UInt8(ascii: "\r") {
-                    lineData.removeLast()
+            var cursor = buffer.startIndex
+            let newline = UInt8(ascii: "\n")
+            let carriageReturn = UInt8(ascii: "\r")
+            // 单游标线性切片解码，避免每行 removeSubrange 触发的 O(L×N) 内存搬移
+            while let newlineIndex = buffer[cursor...].firstIndex(of: newline) {
+                var lineEnd = newlineIndex
+                if lineEnd > cursor && buffer[buffer.index(before: lineEnd)] == carriageReturn {
+                    lineEnd = buffer.index(before: lineEnd)
                 }
-                lines.append(String(decoding: lineData, as: UTF8.self))
+                lines.append(String(decoding: buffer[cursor..<lineEnd], as: UTF8.self))
+                cursor = buffer.index(after: newlineIndex)
+            }
+            if cursor == buffer.endIndex {
+                buffer.removeAll(keepingCapacity: true)
+            } else if cursor > buffer.startIndex {
+                buffer.removeSubrange(buffer.startIndex..<cursor)
             }
             return lines
         }
@@ -100,13 +109,8 @@ private final class SynchronizedLogWriter: Sendable {
 }
 
 public extension Process {
-    /// Run the process returning a stream output
-    func runStream(name: String, fileHandle: FileHandle?) throws -> AsyncStream<ProcessOutput> {
-        try runStream(name: name, fileHandle: fileHandle, wrapperLease: nil)
-    }
-
     internal func runStream(
-        name: String, fileHandle: FileHandle?, wrapperLease: SharedSaveFileLock?
+        name: String, fileHandle: FileHandle?, wrapperLease: SharedSaveFileLock? = nil
     ) throws -> AsyncStream<ProcessOutput> {
         let logWriter = SynchronizedLogWriter(fileHandle)
         let stream = makeStream(name: name, logWriter: logWriter, wrapperLease: wrapperLease)
@@ -149,20 +153,27 @@ public extension Process {
             continuation.yield(.started(self))
 
             @Sendable func emitStdoutLines(_ lines: [String]) {
+                guard !lines.isEmpty else { return }
+                var logBatch = String()
                 for line in lines {
-                    continuation.yield(.message(line + "\n"))
-                    logWriter.write(line + "\n")
+                    let lineWithNewline = line + "\n"
+                    continuation.yield(.message(lineWithNewline))
+                    logBatch += lineWithNewline
                     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
                         Logger.wineKit.info("\(trimmed, privacy: .public)")
                     }
                 }
+                logWriter.write(logBatch)
             }
 
             @Sendable func emitStderrLines(_ lines: [String]) {
+                guard !lines.isEmpty else { return }
+                var logBatch = String()
                 for line in lines {
-                    continuation.yield(.error(line + "\n"))
-                    logWriter.write(line + "\n")
+                    let lineWithNewline = line + "\n"
+                    continuation.yield(.error(lineWithNewline))
+                    logBatch += lineWithNewline
                     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { continue }
                     if trimmed.contains(":err:") || trimmed.hasPrefix("wine: error") {
@@ -171,6 +182,7 @@ public extension Process {
                         Logger.wineKit.info("\(trimmed, privacy: .public)")
                     }
                 }
+                logWriter.write(logBatch)
             }
 
             pipe.fileHandleForReading.readabilityHandler = { handle in

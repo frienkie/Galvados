@@ -19,7 +19,7 @@
 import Foundation
 import SemanticVersion
 
-/// Errors thrown by ``WhiskyWineInstaller/install(from:)`` and ``WhiskyWineInstaller/installFromBundle()``.
+/// Errors thrown by ``WhiskyWineInstaller/installFromBundle()``.
 public enum WhiskyWineInstallError: LocalizedError, Equatable {
     /// The runtime tarball was not found at the expected path.
     case tarballNotFound
@@ -78,18 +78,6 @@ public class WhiskyWineInstaller {
             throw WhiskyWineInstallError.tarballNotFound
         }
         try install(tarball: bundledTarball, into: applicationFolder)
-    }
-
-    /// Installs the WhiskyWine runtime from a tarball URL, replacing any
-    /// existing installation.
-    public static func install(from: URL) throws {
-        try install(tarball: from, into: applicationFolder)
-        // Only remove external/temporary tarballs; never delete a bundled resource.
-        let bundlePath = Bundle.main.bundleURL.standardizedFileURL.path
-        let sourcePath = from.standardizedFileURL.path
-        if !sourcePath.hasPrefix(bundlePath) {
-            try? FileManager.default.removeItem(at: from)
-        }
     }
 
     /// Extracts a WhiskyWine tarball into `destination`, replacing any existing

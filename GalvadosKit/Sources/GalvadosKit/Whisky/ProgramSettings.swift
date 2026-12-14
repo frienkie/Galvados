@@ -85,12 +85,6 @@ public struct ProgramSettings: Codable, Equatable {
     public var arguments: String = ""
 
     static func decode(from settingsURL: URL) throws -> ProgramSettings {
-        guard FileManager.default.fileExists(atPath: settingsURL.path(percentEncoded: false)) else {
-            let settings = ProgramSettings()
-            try settings.encode(to: settingsURL)
-            return settings
-        }
-
         let data = try Data(contentsOf: settingsURL)
         return try PropertyListDecoder().decode(ProgramSettings.self, from: data)
     }
@@ -112,17 +106,21 @@ struct ProgramCompatibilitySettings: Codable {
     var installGraphicsWrappers: Bool?
     // Tracks only files created by Galvados; legacy/manual files are never included.
     var installedGraphicsWrapperFiles: [String: String]?
+    // 按游戏独立存储的图形渲染后端；为 nil 时按程序自动检测最佳后端
+    var graphicsBackend: ProgramGraphicsBackend?
 
     private enum CodingKeys: String, CodingKey {
-        case isEnabled, emulateModeset, installGraphicsWrappers, installedGraphicsWrapperFiles
+        case isEnabled, emulateModeset, installGraphicsWrappers, installedGraphicsWrapperFiles, graphicsBackend
     }
 
     init(isEnabled: Bool = false, emulateModeset: Bool? = nil, installGraphicsWrappers: Bool? = false,
-         installedGraphicsWrapperFiles: [String: String]? = nil) {
+         installedGraphicsWrapperFiles: [String: String]? = nil,
+         graphicsBackend: ProgramGraphicsBackend? = nil) {
         self.isEnabled = isEnabled
         self.emulateModeset = emulateModeset
         self.installGraphicsWrappers = installGraphicsWrappers
         self.installedGraphicsWrapperFiles = installedGraphicsWrapperFiles
+        self.graphicsBackend = graphicsBackend
     }
 
     init(from decoder: Decoder) throws {
@@ -131,10 +129,14 @@ struct ProgramCompatibilitySettings: Codable {
         emulateModeset = try container.decodeIfPresent(Bool.self, forKey: .emulateModeset)
         installGraphicsWrappers = try container.decodeIfPresent(Bool.self, forKey: .installGraphicsWrappers) ?? false
         installedGraphicsWrapperFiles = try container.decodeIfPresent([String: String].self, forKey: .installedGraphicsWrapperFiles)
+        graphicsBackend = try container.decodeIfPresent(ProgramGraphicsBackend.self, forKey: .graphicsBackend)
     }
 
     static func load(for executableURL: URL, in bottleURL: URL) -> Self {
-        let url = fileURL(for: executableURL, in: bottleURL)
+        load(from: fileURL(for: executableURL, in: bottleURL))
+    }
+
+    static func load(from url: URL) -> Self {
         guard let data = try? Data(contentsOf: url),
               let settings = try? PropertyListDecoder().decode(Self.self, from: data) else { return Self() }
         return settings
@@ -145,23 +147,28 @@ struct ProgramCompatibilitySettings: Codable {
     }
 
     func save(for executableURL: URL, in bottleURL: URL) throws {
-        let url = Self.fileURL(for: executableURL, in: bottleURL)
+        try save(to: Self.fileURL(for: executableURL, in: bottleURL))
+    }
+
+    func save(to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try PropertyListEncoder().encode(self).write(to: url, options: .atomic)
     }
 
     static func modesetReceiptURL(for executableURL: URL, in bottleURL: URL) -> URL {
         // Wine's AppDefaults are keyed by basename, even though Galvados's opt-in is per path.
-        let name = executableURL.lastPathComponent.lowercased()
-        let identifier = SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined()
+        let identifier = executableURL.lastPathComponent.lowercased().sha256Hex
         return bottleURL.appending(path: "Program Compatibility").appending(path: identifier)
             .appendingPathExtension("modeset")
     }
 
-    private static func fileURL(for executableURL: URL, in bottleURL: URL) -> URL {
-        let path = executableURL.standardizedFileURL.path(percentEncoded: false)
-        let identifier = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
-        return bottleURL.appending(path: "Program Compatibility")
+    static func fileURL(forPathHash identifier: String, in bottleURL: URL) -> URL {
+        bottleURL.appending(path: "Program Compatibility")
             .appending(path: identifier).appendingPathExtension("plist")
+    }
+
+    private static func fileURL(for executableURL: URL, in bottleURL: URL) -> URL {
+        let identifier = executableURL.standardizedFileURL.path(percentEncoded: false).sha256Hex
+        return fileURL(forPathHash: identifier, in: bottleURL)
     }
 }

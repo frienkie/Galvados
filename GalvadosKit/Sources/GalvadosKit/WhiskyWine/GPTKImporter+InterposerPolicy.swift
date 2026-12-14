@@ -66,8 +66,22 @@ extension GPTKImporter {
             return
         }
         let storeDeployed = isStorePayloadDeployed(inLibraryFolder: folder, usingStore: store)
+        reconcileInterposers(
+            bottles: bottles,
+            inLibraryFolder: folder,
+            usingStore: store,
+            storeDeployed: storeDeployed
+        )
+    }
 
-        guard interposersSupport(payloadVersion: deployedPayloadVersion(inLibraryFolder: folder)) else {
+    static func reconcileInterposers(
+        bottles: [URL],
+        inLibraryFolder folder: URL,
+        usingStore store: URL,
+        storeDeployed: Bool
+    ) {
+        let payloadVersion = deployedPayloadVersion(inLibraryFolder: folder)
+        guard interposersSupport(payloadVersion: payloadVersion) else {
             let storeLib = storeDeployed ? store.appending(path: "lib") : nil
             for interposer in interposers {
                 takeBack(interposer, fromLibraryFolder: folder, storeLib: storeLib)
@@ -79,17 +93,20 @@ extension GPTKImporter {
         }
 
         var anyActive = false
+        let peDir = folder.appending(path: "Wine").appending(path: "lib")
+            .appending(path: "wine").appending(path: "x86_64-windows")
+        let storeLib = store.appending(path: "lib")
         for interposer in interposers {
-            let slot = folder.appending(path: "Wine").appending(path: "lib").appending(path: "wine")
-                .appending(path: "x86_64-windows").appending(path: interposer.slotName)
-            let slotIsDeploys = isInstalled(interposer, inLibraryFolder: folder)
-                || isGPTKForwarder(slot, matching: store.appending(path: "lib"))
-            guard has(interposer, inLibraryFolder: folder), slotIsDeploys else {
+            guard has(interposer, inLibraryFolder: folder) else { continue }
+            if isInstalled(interposer, inLibraryFolder: folder) {
+                anyActive = true
                 continue
             }
+            let slot = peDir.appending(path: interposer.slotName)
+            guard isGPTKForwarder(slot, matching: storeLib) else { continue }
 
             do {
-                try install(interposer, intoLibraryFolder: folder)
+                try install(interposer, intoLibraryFolder: folder, deployedVersion: payloadVersion)
                 anyActive = true
             } catch {
                 logger.error(

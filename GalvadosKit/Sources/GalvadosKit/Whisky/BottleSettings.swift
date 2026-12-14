@@ -278,9 +278,41 @@ public enum GraphicsBackend: String, Codable, CaseIterable, Equatable, Sendable 
     }
 }
 
+/// 每个游戏可选的图形渲染后端模式（默认“自动”按程序依赖检测最佳后端）
+public enum ProgramGraphicsBackend: String, Codable, CaseIterable, Equatable, Sendable {
+    case auto
+    case d3dMetal
+    case dxmt
+    case dxvk
+    case wined3d
+
+    public var explicitBackend: GraphicsBackend? {
+        switch self {
+        case .auto: return nil
+        case .d3dMetal: return .d3dMetal
+        case .dxmt: return .dxmt
+        case .dxvk: return .dxvk
+        case .wined3d: return .wined3d
+        }
+    }
+
+    public func pretty() -> String {
+        switch self {
+        case .auto:
+            return String(localized: "program.graphicsBackend.auto", defaultValue: "Auto")
+        case .d3dMetal:
+            return GraphicsBackend.d3dMetal.pretty()
+        case .dxmt:
+            return GraphicsBackend.dxmt.pretty()
+        case .dxvk:
+            return GraphicsBackend.dxvk.pretty()
+        case .wined3d:
+            return GraphicsBackend.wined3d.pretty()
+        }
+    }
+}
+
 public struct BottleDXVKConfig: Codable, Equatable {
-    var graphicsBackend: GraphicsBackend = .dxmt
-    var dxvk: Bool = false
     var dxvkAsync: Bool = true
     var dxvkHud: DXVKHUD = .off
 
@@ -288,14 +320,6 @@ public struct BottleDXVKConfig: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let decodedDxvk = try container.decodeIfPresent(Bool.self, forKey: .dxvk) ?? false
-        self.dxvk = decodedDxvk
-        if let raw = try container.decodeIfPresent(String.self, forKey: .graphicsBackend),
-           let backend = GraphicsBackend(rawValue: raw) {
-            self.graphicsBackend = backend
-        } else {
-            self.graphicsBackend = decodedDxvk ? .dxvk : .dxmt
-        }
         self.dxvkAsync = try container.decodeIfPresent(Bool.self, forKey: .dxvkAsync) ?? true
         self.dxvkHud = try container.decodeIfPresent(DXVKHUD.self, forKey: .dxvkHud) ?? .off
     }
@@ -403,22 +427,6 @@ public struct BottleSettings: Codable, Equatable {
         set { metalConfig.frameGeneration = newValue }
     }
 
-    public var graphicsBackend: GraphicsBackend {
-        get { return dxvkConfig.graphicsBackend }
-        set {
-            dxvkConfig.graphicsBackend = newValue
-            dxvkConfig.dxvk = (newValue == .dxvk)
-        }
-    }
-
-    public var dxvk: Bool {
-        get { return dxvkConfig.graphicsBackend == .dxvk }
-        set {
-            dxvkConfig.dxvk = newValue
-            dxvkConfig.graphicsBackend = newValue ? .dxvk : .dxmt
-        }
-    }
-
     public var dxvkAsync: Bool {
         get { return dxvkConfig.dxvkAsync }
         set { dxvkConfig.dxvkAsync = newValue }
@@ -481,47 +489,56 @@ public struct BottleSettings: Codable, Equatable {
     }
 
     // swiftlint:disable:next cyclomatic_complexity
-    public func environmentVariables(wineEnv: inout [String: String]) {
-        let gptkDeployed = GPTKImporter.isDeployed()
-        switch graphicsBackend {
-        case .d3dMetal:
-            wineEnv.removeValue(forKey: "WINEDLLOVERRIDES")
-            if frameGeneration {
-                wineEnv.updateValue("d3dmetal", forKey: "CX_ACTIVE_GRAPHICS_BACKEND")
+    public func environmentVariables(
+        wineEnv: inout [String: String],
+        graphicsBackend: GraphicsBackend? = nil,
+        gptkDeployed: Bool? = nil
+    ) {
+        if let graphicsBackend {
+            let isGPTKDeployed = gptkDeployed ?? GPTKImporter.isDeployed()
+            switch graphicsBackend {
+            case .d3dMetal:
+                wineEnv.removeValue(forKey: "WINEDLLOVERRIDES")
+                if frameGeneration {
+                    wineEnv.updateValue("d3dmetal", forKey: "CX_ACTIVE_GRAPHICS_BACKEND")
+                }
+                if metalFX {
+                    wineEnv.updateValue("1", forKey: "D3DM_ENABLE_METALFX")
+                }
+                if metal4Enabled {
+                    wineEnv.updateValue("1", forKey: "D3DM_MTL4")
+                }
+                if dxrEnabled {
+                    wineEnv.updateValue("1", forKey: "D3DM_SUPPORT_DXR")
+                }
+            case .dxmt:
+                let overrides = isGPTKDeployed
+                    ? "d3d10core=n,b;d3d11=n,b;d3d12=;dxgi=n,b;winemetal=b"
+                    : "d3d10core=n,b;d3d11=n,b;dxgi=n,b;winemetal=b"
+                wineEnv.updateValue(overrides, forKey: "WINEDLLOVERRIDES")
+            case .dxvk:
+                let overrides = isGPTKDeployed
+                    ? "d3d10core=n,b;d3d11=n,b;d3d12=;d3d9=n,b;dxgi=n,b"
+                    : "d3d10core=n,b;d3d11=n,b;d3d9=n,b;dxgi=n,b"
+                wineEnv.updateValue(overrides, forKey: "WINEDLLOVERRIDES")
+                wineEnv.updateValue("1", forKey: "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION")
+                if dxvkAsync {
+                    wineEnv.updateValue("1", forKey: "DXVK_ASYNC")
+                }
+                switch dxvkHud {
+                case .full:
+                    wineEnv.updateValue("full", forKey: "DXVK_HUD")
+                case .partial:
+                    wineEnv.updateValue("devinfo,fps,frametimes", forKey: "DXVK_HUD")
+                case .fps:
+                    wineEnv.updateValue("fps", forKey: "DXVK_HUD")
+                case .off:
+                    break
+                }
+            case .wined3d:
+                wineEnv.updateValue("d3d10core=b;d3d11=b;d3d9=b;dxgi=b", forKey: "WINEDLLOVERRIDES")
+                wineEnv.updateValue("0", forKey: "WINED3DMETAL")
             }
-            if metalFX {
-                wineEnv.updateValue("1", forKey: "D3DM_ENABLE_METALFX")
-            }
-            if metal4Enabled {
-                wineEnv.updateValue("1", forKey: "D3DM_MTL4")
-            }
-        case .dxmt:
-            let overrides = gptkDeployed
-                ? "d3d10core=n,b;d3d11=n,b;d3d12=;dxgi=n,b;winemetal=b"
-                : "d3d10core=n,b;d3d11=n,b;dxgi=n,b;winemetal=b"
-            wineEnv.updateValue(overrides, forKey: "WINEDLLOVERRIDES")
-        case .dxvk:
-            let overrides = gptkDeployed
-                ? "d3d10core=n,b;d3d11=n,b;d3d12=;d3d9=n,b;dxgi=n,b"
-                : "d3d10core=n,b;d3d11=n,b;d3d9=n,b;dxgi=n,b"
-            wineEnv.updateValue(overrides, forKey: "WINEDLLOVERRIDES")
-            wineEnv.updateValue("1", forKey: "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION")
-            if dxvkAsync {
-                wineEnv.updateValue("1", forKey: "DXVK_ASYNC")
-            }
-            switch dxvkHud {
-            case .full:
-                wineEnv.updateValue("full", forKey: "DXVK_HUD")
-            case .partial:
-                wineEnv.updateValue("devinfo,fps,frametimes", forKey: "DXVK_HUD")
-            case .fps:
-                wineEnv.updateValue("fps", forKey: "DXVK_HUD")
-            case .off:
-                break
-            }
-        case .wined3d:
-            wineEnv.updateValue("d3d10core=b;d3d11=b;d3d9=b;dxgi=b", forKey: "WINEDLLOVERRIDES")
-            wineEnv.updateValue("0", forKey: "WINED3DMETAL")
         }
 
         switch enhancedSync {
@@ -537,21 +554,19 @@ public struct BottleSettings: Codable, Equatable {
             wineEnv.updateValue("1", forKey: "WINEESYNC")
         }
 
-        if metalHud {
-            wineEnv.updateValue("1", forKey: "MTL_HUD_ENABLED")
-        }
+        if graphicsBackend != nil {
+            if metalHud {
+                wineEnv.updateValue("1", forKey: "MTL_HUD_ENABLED")
+            }
 
-        if metalTrace {
-            wineEnv.updateValue("1", forKey: "MTL_CAPTURE_ENABLED")
-            wineEnv.updateValue("1", forKey: "METAL_CAPTURE_ENABLED")
+            if metalTrace {
+                wineEnv.updateValue("1", forKey: "MTL_CAPTURE_ENABLED")
+                wineEnv.updateValue("1", forKey: "METAL_CAPTURE_ENABLED")
+            }
         }
 
         if avxEnabled {
             wineEnv.updateValue("1", forKey: "ROSETTA_ADVERTISE_AVX")
-        }
-
-        if dxrEnabled {
-            wineEnv.updateValue("1", forKey: "D3DM_SUPPORT_DXR")
         }
     }
 }
