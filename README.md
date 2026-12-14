@@ -33,14 +33,13 @@
 - 📦 **内置 Wine 运行库** - 集成预配置的 Wine 运行库，无需手动折腾底层依赖，首次启动即可快速完成环境初始化（当前Wine运行库使用11.0 stable）
 - 🚀 **支持外部导入 GPTK** - 支持从外部导入 Apple Game Porting Toolkit（GPTK），解锁 D3DMetal 图形后端并扩展引擎兼容能力
 - ⚙️ **4 种 Direct3D 图形后端切换** - 支持在 `D3DMetal`、`DXMT`、`DXVK` 与 `WineD3D` 之间按需切换，兼顾现代 3D 引擎性能与老旧 2D 引擎兼容性
-- 🔍 **智能程序识别** - 自动扫描并智能识别游戏目录中的主执行程序，减少手动排查启动项与配置路径的繁琐操作
+- 🔍 **智能程序识别** - 自动扫描并智能识别游戏的主执行程序，爬取游戏相关信息
 - 🔤 **CJK 字体度量自动校准** - 内置 `WineCJKFontNormalizer`，自动生成符合 Windows 排版标准（`tmInternalLeading == 0`）的独立度量字体，彻底解决 macOS 下运行 **AliceSoft**等视觉小说引擎时长期存在的[文字溢出与裁切问题](https://forum.gamer.com.tw/C.php?bsn=60446&snA=2084)
 - 💾 **跨容器共享存档** - 自动将各引擎常用的 Documents、Saved Games 与 AppData 等用户目录统一映射至主机，免去切换或重建容器时手动迁移与备份存档的繁琐操作 
-- 🔄 **无感容器升级与刷新** - 通过 `WineBottleProvisioning`（v4）在启动游戏时自动刷新字体软链接与注册表映射，无需删除重建容器即可保留原有存档与配置
+- 🔄 **无感容器升级与刷新** - 通过 `WineBottleProvisioning`在启动游戏时自动刷新字体软链接与注册表映射，无需删除重建容器即可保留原有存档与配置
 - 📚 **原生 macOS 游戏库管理** - 基于 SwiftUI 构建，轻量流畅，支持集中收纳与快速启动本地视觉小说作品
 - 🌏 **中日文运行环境适配** - 便捷管理容器区域设置（Locale）与字体映射，自动检测程序适配区域，解决游戏乱码问题
 - 🎨 **个性化封面与信息展示** - 支持管理游戏图标、封面与启动参数，打造整洁的桌面端视觉小说书架
-- 💾 **独立容器与存档安全** - 清晰管理各容器路径与游戏目录，方便快速定位与备份存档
 - 🛡️ **增强兼容模式开关** - 自动补齐 Wine 内置 winmm.dll 缺失的早期 Windows 内部导出符号，使用图形包装器劫持解决全屏无响应问题
 - 🧩 **自动检测所需运行库开关** - 一键自动检测游戏缺失的 DLL 与运行库并调用 Winetricks 一键补全，免去手动排查报错与配置环境的繁琐操作
 - 🔊 **音频转发开关（试验性）** - 自动接管并转发 Wine 音频流以实时跟随系统默认输出，彻底解决系统休眠唤醒后声音锁死在内置扬声器的问题（请求录音权限）(修复原理来自[Crossover-sleep-Audio-fix](https://github.com/frienkie/Crossover-Sleep-Audio-fix))
@@ -110,7 +109,7 @@
 
 然而，标准 Wine 运行库内置的 32/64 位 `winmm.dll` 仅导出了 186 个常规多媒体接口，在 `GetDriverModuleHandle` 与 `OpenDriver` 之间缺失了 `NotifyCallbackData`，同时也未导出 `WOW32DriverCallback`、`mci32Message` 等 13+ 个早期 Windows 内部 / WOW32 遗留符号，导致补丁自检直接弹窗终止进程。
 
-开启**增强兼容模式**后，Galvados 无需引入任何闭源外部 Windows 系统文件，直接通过**内置自研双模块 PE 转发桥接**彻底解决该问题，同时 100% 保留 macOS CoreAudio 原生音频支持：
+开启**增强兼容模式**后，Galvados 无需引入任何闭源外部 Windows 系统文件，直接通过**内置 PE 转发桥接**彻底解决该问题，同时 100% 保留 macOS CoreAudio 原生音频支持：
 
 * **原生引擎副本（`winmb.dll`）**：将 Wine 运行库内置的 32/64 位 `winmm.dll` 复制并等长重命名为 `winmb.dll`（同步修改 PE 导出表模块名），部署至容器的 `syswow64` 与 `system32` 目录。
 * **极简原生 PE 桥接库（`winmm.dll`，约 4 KB）**：在容器系统目录生成不含 `Wine builtin DLL` 标记的开源 Native PE 桥接模块，实现接口分流：
