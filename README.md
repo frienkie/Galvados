@@ -7,6 +7,8 @@
 
 ![Status](https://img.shields.io/badge/status-active-brightgreen) ![Platform](https://img.shields.io/badge/platform-macOS-orange) ![Release](https://img.shields.io/github/v/release/frienkie/Galvados) ![Downloads](https://img.shields.io/github/downloads/frienkie/Galvados/total) ![License](https://img.shields.io/github/license/frienkie/Galvados)
 
+<p><b>简体中文</b> | <a href="README_ja.md">日本語</a></p>
+
 <h5>一个专为 macOS 打造的原生 Galgame / 视觉小说游戏库与 Wine 运行管理工具</h5>
 
 名称 <b>Galvados</b> 化用自法国诺曼底苹果白兰地 <b>Calvados</b>，同时也是 <b>G</b>algame <b>A</b>pp <b>L</b>ibrary, <b>V</b>inified for <b>A</b>pple <b>D</b>esktop <b>O</b>n <b>S</b>wift 的首字母缩写

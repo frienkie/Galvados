@@ -42,7 +42,7 @@ extension Galvados {
         static let configuration = CommandConfiguration(abstract: "List existing bottles.")
 
         mutating func run() throws {
-            var bottlesList = BottleData()
+            let bottlesList = BottleData()
             let bottles = bottlesList.loadBottles(loadPrograms: false)
 
             let nameCol = TextTableColumn(header: "Name")
@@ -163,7 +163,7 @@ extension Galvados {
         @Argument(parsing: .captureForPassthrough) var args: [String] = []
 
         func run() async throws {
-            var bottlesList = BottleData()
+            let bottlesList = BottleData()
             let bottles = bottlesList.loadBottles(loadPrograms: false)
 
             guard let bottle = bottles.first(where: { $0.settings.name == bottleName }) else {
@@ -216,7 +216,7 @@ extension Galvados {
         @Argument var bottleName: String
 
         mutating func run() throws {
-            var bottlesList = BottleData()
+            let bottlesList = BottleData()
             let bottles = bottlesList.loadBottles(loadPrograms: false)
 
             guard let bottle = bottles.first(where: { $0.settings.name == bottleName }) else {
