@@ -7,6 +7,8 @@
 
 ![Status](https://img.shields.io/badge/status-active-brightgreen) ![Platform](https://img.shields.io/badge/platform-macOS-orange) ![Release](https://img.shields.io/github/v/release/frienkie/Galvados) ![Downloads](https://img.shields.io/github/downloads/frienkie/Galvados/total) ![License](https://img.shields.io/github/license/frienkie/Galvados)
 
+<p> <a href="README.md">简体中文</a>| <a href="README_en.md">English</a> | <b>日本語</b> </p>
+
 <h5>macOS 専用に設計されたネイティブ ギャルゲー / ビジュアルノベル ライブラリ＆Wine 実行管理ツール</h5>
 
 名称 <b>Galvados</b> は、フランス・ノルマンディー地方のリンゴのブランデー <b>Calvados</b>（カルヴァドス）に由来し、同時に <b>G</b>algame <b>A</b>pp <b>L</b>ibrary, <b>V</b>inified for <b>A</b>pple <b>D</b>esktop <b>O</b>n <b>S</b>wift の頭字語でもあります

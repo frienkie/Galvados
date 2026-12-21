@@ -5,6 +5,24 @@
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES">
+      <PostActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Run Script"
+               scriptText = "exec &gt; /tmp/xcode_post_action.log 2&gt;&amp;1&#10;set -x&#10;&#10;# 1. &#x6821;&#x9a8c;&#x7f16;&#x8bd1;&#x53d8;&#x91cf;&#x662f;&#x5426;&#x6b63;&#x5e38;&#x4f20;&#x5165;&#10;if [ -z &quot;${BUILT_PRODUCTS_DIR}&quot; ] || [ -z &quot;${FULL_PRODUCT_NAME}&quot; ]; then&#10;    echo &quot;&#x9519;&#x8bef;&#xff1a;&#x672a;&#x83b7;&#x53d6;&#x5230;&#x7f16;&#x8bd1;&#x53d8;&#x91cf;&#xff0c;&#x8bf7;&#x5c06; Provide build settings from &#x8bbe;&#x4e3a;&#x4f60;&#x7684; App Target&quot;&#10;    exit 1&#10;fi&#10;&#10;SRC=&quot;${BUILT_PRODUCTS_DIR}/${FULL_PRODUCT_NAME}&quot;&#10;DEST=&quot;/Applications/${FULL_PRODUCT_NAME}&quot;&#10;&#10;# 2. &#x5b89;&#x5168;&#x6821;&#x9a8c;&#x540e;&#xff0c;&#x6e05;&#x7406;&#x65e7;&#x7684;&#x540c;&#x540d;&#x6587;&#x4ef6;/&#x8f6f;&#x94fe;&#x63a5;&#x5e76;&#x91cd;&#x65b0;&#x5efa;&#x7acb;&#10;if [[ &quot;${DEST}&quot; == *.app ]]; then&#10;    rm -rf &quot;${DEST}&quot;&#10;    ln -s &quot;${SRC}&quot; &quot;${DEST}&quot;&#10;fi&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "6E40495129CCA19C006E3F1B"
+                     BuildableName = "Galvados.app"
+                     BlueprintName = "Galvados"
+                     ReferencedContainer = "container:Galvados.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"

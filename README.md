@@ -7,7 +7,7 @@
 
 ![Status](https://img.shields.io/badge/status-active-brightgreen) ![Platform](https://img.shields.io/badge/platform-macOS-orange) ![Release](https://img.shields.io/github/v/release/frienkie/Galvados) ![Downloads](https://img.shields.io/github/downloads/frienkie/Galvados/total) ![License](https://img.shields.io/github/license/frienkie/Galvados)
 
-<p><b>简体中文</b> | <a href="README_ja.md">日本語</a></p>
+<p><b>简体中文</b> | <a href="README_en.md">English</a> | <a href="README_ja.md">日本語</a></p>
 
 <h5>一个专为 macOS 打造的原生 Galgame / 视觉小说游戏库与 Wine 运行管理工具</h5>
 
