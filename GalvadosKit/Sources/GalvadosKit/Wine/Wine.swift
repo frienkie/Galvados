@@ -74,11 +74,17 @@ private final class WineAudioActivityTracker: Sendable {
 public enum WineLaunchError: LocalizedError, Sendable {
     case syncBootstrapFailed(String)
     case conflictingActiveBackend(activeBackend: GraphicsBackend, requestedBackend: GraphicsBackend)
+    case localeDetectionFailed
+    case processFailed(status: Int32, details: String)
 
     public var alertTitle: String? {
         switch self {
         case .syncBootstrapFailed:
             return nil
+        case .localeDetectionFailed:
+            return String(localized: "program.localeDetectionFailed.title", defaultValue: "Cannot Detect Game Locale")
+        case .processFailed:
+            return String(localized: "program.launchFailed.title", defaultValue: "Game Launch Failed")
         case .conflictingActiveBackend:
             return String(
                 localized: "alert.backendConflict.title",
@@ -91,6 +97,17 @@ public enum WineLaunchError: LocalizedError, Sendable {
         switch self {
         case let .syncBootstrapFailed(detail):
             return detail.isEmpty ? "Wine synchronization initialization failed." : detail
+        case .localeDetectionFailed:
+            return String(
+                localized: "program.localeDetectionFailed.message",
+                defaultValue: "The game locale could not be selected automatically. Please choose it manually in the program settings."
+            )
+        case let .processFailed(status, details):
+            let template = String(
+                localized: "program.launchFailed.message",
+                defaultValue: "Wine exited with status %1$@.\n%2$@"
+            )
+            return String(format: template, String(status), details)
         case let .conflictingActiveBackend(activeBackend, requestedBackend):
             let template = String(
                 localized: "alert.backendConflict.message",
@@ -282,6 +299,15 @@ public class Wine {
         at url: URL, args: [String] = [], bottle: Bottle, environment: [String: String] = [:]
     ) async throws {
         var timings = LaunchTimings()
+        Logger.wineKit.info("Program launch requested: \(url.path(percentEncoded: false), privacy: .private)")
+        if url.pathExtension.lowercased() == "exe",
+           bottle.settings.locale == .auto,
+           environment["LC_ALL"] == nil,
+           environment["LANG"] == nil,
+           WineBottleProvisioning.detectExecutableLocale(for: url) == nil {
+            Logger.wineKit.warning("Program launch blocked because locale detection failed")
+            throw WineLaunchError.localeDetectionFailed
+        }
         // 单次读取每游戏兼容性配置并同时复用于后端选择、显示模拟与增强兼容模式
         let compatibility = ProgramCompatibilitySettings.load(for: url, in: bottle.url)
         // 先行解析并锁定活跃后端；若同容器正在运行不同后端的游戏，立即阻止启动且不触碰容器 DLL
@@ -334,10 +360,11 @@ public class Wine {
         }
 
         let launchTimings = timings.summary(backend: resolvedBackend, enhancedCompatibility: useEnhancedCompatibility)
-        @Sendable func executeOnce(attempt: Int) async throws -> (status: Int32, syncFailed: Bool, syncDetail: String) {
+        @Sendable func executeOnce(attempt: Int) async throws -> (status: Int32, syncFailed: Bool, syncDetail: String, errorDetails: String) {
             var syncFailed = false
             var syncDetail = ""
             var status: Int32 = 0
+            var errorLines: [String] = []
 
             for await output in try Self.runPreparedWineProcess(
                 name: url.lastPathComponent, args: launchArgs, bottle: bottle, environment: launchEnvironment,
@@ -346,6 +373,10 @@ public class Wine {
             ) {
                 switch output {
                 case let .error(line), let .message(line):
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if Self.isHighValueLaunchError(trimmed), !errorLines.contains(trimmed) {
+                        errorLines.append(trimmed)
+                    }
                     if line.contains("msync_init")
                         || line.contains("Failed bootstrap_look_up")
                         || line.contains("err:sync:") {
@@ -360,7 +391,7 @@ public class Wine {
                     WineAudioForwarder.shared.start(processID: process.processIdentifier)
                 }
             }
-            return (status, syncFailed, syncDetail)
+            return (status, syncFailed, syncDetail, errorLines.prefix(4).joined(separator: "\n"))
         }
 
         var outcome = try await executeOnce(attempt: 1)
@@ -375,6 +406,26 @@ public class Wine {
         if outcome.syncFailed && outcome.status != 0 {
             throw WineLaunchError.syncBootstrapFailed(outcome.syncDetail)
         }
+        if outcome.status != 0 {
+            let details = outcome.errorDetails.isEmpty
+                ? "No diagnostic output was reported by Wine."
+                : outcome.errorDetails
+            throw WineLaunchError.processFailed(status: outcome.status, details: details)
+        }
+    }
+
+    private static func isHighValueLaunchError(_ line: String) -> Bool {
+        guard !line.isEmpty else { return false }
+        let lowercased = line.lowercased()
+        return lowercased.contains(":err:")
+            || lowercased.contains("wine: error")
+            || lowercased.contains("failed to")
+            || lowercased.contains("failed ")
+            || lowercased.contains("could not")
+            || lowercased.contains("unable to")
+            || lowercased.contains("aborting")
+            || lowercased.contains("initializing dlls")
+            || lowercased.contains("exception")
     }
 
     /// Restarts an idle bottle's `wineserver` when the user changes its sync mode.

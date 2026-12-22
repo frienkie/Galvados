@@ -52,6 +52,34 @@ struct WineLocaleDetectionTests {
         }
     }
 
+    @Test func prioritizesExecutableChineseMarkerInJapaneseNamedFolder() throws {
+        try withGameDirectory(named: "日本語ゲーム") { dir in
+            let exe = dir.appending(path: "SiglusEngineCN.exe")
+            try Data().write(to: exe)
+            try Data([0]).write(to: dir.appending(path: "winmm.dll"))
+
+            let detected = WineBottleProvisioning.detectExecutableLocale(for: exe)
+            #expect(detected == Locales.chineseSimplified.localeIdentifier)
+        }
+    }
+
+    @Test func explicitJapanesePatchOverridesExecutableChineseMarker() throws {
+        try withGameDirectory(named: "日本語ゲーム") { dir in
+            let exe = dir.appending(path: "SiglusEngineCN.exe")
+            try Data().write(to: exe)
+            let hookIni = """
+            [GLOBAL]
+            LE=1
+            [UIREPLACE]
+            READCP=932
+            """
+            try Data(hookIni.utf8).write(to: dir.appending(path: "hook.ini"))
+
+            let detected = WineBottleProvisioning.detectExecutableLocale(for: exe)
+            #expect(detected == Locales.japanese.localeIdentifier)
+        }
+    }
+
     @Test func keepsSimplifiedChineseLocaleWithoutJapaneseHookRequirements() throws {
         try withGameDirectory { dir in
             let exe = dir.appending(path: "game_chs.exe")
@@ -89,9 +117,12 @@ struct WineLocaleDetectionTests {
         #expect(!Wine.isRuntimeProcessPath("", under: lib))
     }
 
-    private func withGameDirectory(_ body: (URL) throws -> Void) throws {
+    private func withGameDirectory(
+        named name: String = UUID().uuidString,
+        _ body: (URL) throws -> Void
+    ) throws {
         WineBottleProvisioning.resetCaches()
-        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let dir = FileManager.default.temporaryDirectory.appending(path: "GalvadosLocale-\(UUID().uuidString)-\(name)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
         try body(dir)

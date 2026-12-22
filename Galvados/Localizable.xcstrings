@@ -23622,6 +23622,42 @@
           }
         }
       }
+    },
+    "program.launchFailed.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Game Launch Failed" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ゲームの起動に失敗しました" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "游戏启动失败" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "遊戲啟動失敗" } }
+      }
+    },
+    "program.launchFailed.message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Wine exited with status %1$@.\\n%2$@" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Wine はステータス %1$@ で終了しました。\\n%2$@" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Wine 已以状态码 %1$@ 退出。\\n%2$@" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "Wine 已以狀態碼 %1$@ 結束。\\n%2$@" } }
+      }
+    },
+    "program.localeDetectionFailed.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Cannot Detect Game Locale" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ゲームの地域を検出できません" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法检测游戏区域" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法偵測遊戲區域" } }
+      }
+    },
+    "program.localeDetectionFailed.message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The game locale could not be selected automatically. Please choose it manually in the program settings." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ゲームの地域を自動的に選択できません。プログラム設定で手動で選択してください。" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法自动选择程序区域，请手动选择。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法自動選擇程式區域，請手動選擇。" } }
+      }
     }
   },
   "version" : "1.0"

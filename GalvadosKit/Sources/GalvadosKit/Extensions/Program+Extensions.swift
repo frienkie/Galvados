@@ -21,7 +21,7 @@ import AppKit
 import os.log
 
 extension Program {
-    public func run() {
+    @MainActor public func run() {
         if NSEvent.modifierFlags.contains(.shift) {
             self.runInTerminal()
         } else {

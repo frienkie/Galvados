@@ -348,7 +348,7 @@ public enum WineBottleProvisioning {
     /// Inspects the executable's folder name, sibling files, and `.ini` metadata
     /// to distinguish Simplified Chinese (`zh_CN.UTF-8`), Traditional Chinese
     /// (`zh_TW.UTF-8`), and Japanese (`ja_JP.UTF-8`) programs automatically.
-    static func detectExecutableLocale(for executableURL: URL) -> String? {
+    public static func detectExecutableLocale(for executableURL: URL) -> String? {
         let cacheKey = executableURL.standardizedFileURL.path(percentEncoded: false)
         if let cached = cache.withLock({ $0.localeCache[cacheKey] }) {
             return cached
@@ -365,26 +365,50 @@ public enum WineBottleProvisioning {
         let siblingNames = (try? FileManager.default.contentsOfDirectory(atPath: folderURL.path(percentEncoded: false)))
             ?? []
 
-        // 日区原版引擎配合汉化 Hook 补丁（LE / hook.ini / UIF）时，需优先使用日区 CP932 避免补丁触发 LE 自重启死循环
-        if requiresJapaneseLocaleForPatch(in: folderURL, siblingNames: siblingNames) {
-            return Locales.japanese.localeIdentifier
-        }
-
-        let tokens = Set(
+        let executableStem = executableURL.deletingPathExtension().lastPathComponent.uppercased()
+        let executableTokens = Set(
+            executableStem
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+        )
+        let pathTokens = Set(
             (folderName + " " + executableURL.deletingPathExtension().lastPathComponent)
                 .uppercased()
                 .components(separatedBy: CharacterSet.alphanumerics.inverted)
                 .filter { !$0.isEmpty }
         )
-        if !tokens.isDisjoint(with: ["CN", "CHS", "SC", "GBK", "SIMPLIFIED"]) ||
+        func executableHasMarker(_ markers: Set<String>) -> Bool {
+            !executableTokens.isDisjoint(with: markers)
+                || markers.contains(where: executableStem.hasSuffix)
+        }
+        let hasLocalWinMM = siblingNames.contains { $0.lowercased() == "winmm.dll" }
+
+        // 明确的日区补丁配置可以覆盖 EXE 名称；普通日文目录名不能覆盖明确的 CN/CHS/SC 标识。
+        if requiresJapaneseLocaleForPatch(in: folderURL, siblingNames: siblingNames) {
+            return Locales.japanese.localeIdentifier
+        }
+        // SiglusEngineCN.exe 等名称没有分隔符，必须识别末尾标识；本地 WINMM 游戏优先使用 CN 区域。
+        if executableHasMarker(["CN", "CHS", "SC", "GBK", "SIMPLIFIED"]), hasLocalWinMM {
+            return Locales.chineseSimplified.localeIdentifier
+        }
+        if executableHasMarker(["CN", "CHS", "SC", "GBK", "SIMPLIFIED"]) {
+            return Locales.chineseSimplified.localeIdentifier
+        }
+        if executableHasMarker(["TW", "HK", "CHT", "TC", "BIG5", "TRADITIONAL"]) {
+            return Locales.chineseTraditional.localeIdentifier
+        }
+        if executableHasMarker(["JP", "JPN", "SJIS", "JAPANESE"]) {
+            return Locales.japanese.localeIdentifier
+        }
+        if !pathTokens.isDisjoint(with: ["CN", "CHS", "SC", "GBK", "SIMPLIFIED"]) ||
             pathSample.contains("简体") || pathSample.contains("汉化") {
             return Locales.chineseSimplified.localeIdentifier
         }
-        if !tokens.isDisjoint(with: ["TW", "HK", "CHT", "TC", "BIG5", "TRADITIONAL"]) ||
+        if !pathTokens.isDisjoint(with: ["TW", "HK", "CHT", "TC", "BIG5", "TRADITIONAL"]) ||
             pathSample.contains("繁體") || pathSample.contains("漢化") {
             return Locales.chineseTraditional.localeIdentifier
         }
-        if !tokens.isDisjoint(with: ["JP", "JPN", "SJIS", "JAPANESE"]) {
+        if !pathTokens.isDisjoint(with: ["JP", "JPN", "SJIS", "JAPANESE"]) {
             return Locales.japanese.localeIdentifier
         }
 
