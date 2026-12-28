@@ -17,6 +17,7 @@
 //
 
 import Foundation
+import os
 
 /// 单个元数据源返回的搜索候选条目
 public struct GameMetadataCandidate: Identifiable, Hashable, Sendable {
@@ -55,6 +56,266 @@ public struct AutoRecognitionResult: Sendable {
 
 /// 编排多源并发检索、模糊重排与系统语言本地化增强的主服务
 public enum GameMetadataService {
+    enum SourceBatch: Sendable {
+        case candidates([GameMetadataCandidate])
+        case nextmoe([NextmoeResolvedWork])
+    }
+
+    private struct SearchCacheKey: Hashable, Sendable {
+        let query: String
+        let languageCode: String
+        let steamAppId: String?
+        let dlsiteId: String?
+    }
+
+    private struct EnrichCacheKey: Hashable, Sendable {
+        let candidateId: String
+        let languageCode: String
+    }
+
+    private struct CacheEntry<Value: Sendable>: Sendable {
+        let value: Value
+        let expiresAt: Date
+        let insertedAt: Date
+    }
+
+    private static let cacheTTL: TimeInterval = 300
+    private static let maxCacheEntries = 64
+    private static let searchCache = OSAllocatedUnfairLock<[SearchCacheKey: CacheEntry<[GameMetadataCandidate]>]>(
+        initialState: [:]
+    )
+    private static let enrichCache = OSAllocatedUnfairLock<[EnrichCacheKey: CacheEntry<GameMetadataCandidate>]>(
+        initialState: [:]
+    )
+
+    static func clearCachesForTesting() {
+        searchCache.withLock { $0.removeAll() }
+        enrichCache.withLock { $0.removeAll() }
+    }
+
+    private static func getCached<Key: Hashable & Sendable, Value: Sendable>(
+        for key: Key,
+        in cache: OSAllocatedUnfairLock<[Key: CacheEntry<Value>]>
+    ) -> Value? {
+        cache.withLock { storage in
+            guard let entry = storage[key] else { return nil }
+            guard entry.expiresAt > Date.now else {
+                storage.removeValue(forKey: key)
+                return nil
+            }
+            return entry.value
+        }
+    }
+
+    private static func setCached<Key: Hashable & Sendable, Value: Sendable>(
+        _ value: Value,
+        for key: Key,
+        in cache: OSAllocatedUnfairLock<[Key: CacheEntry<Value>]>
+    ) {
+        let now = Date.now
+        let entry = CacheEntry(value: value, expiresAt: now.addingTimeInterval(cacheTTL), insertedAt: now)
+        cache.withLock { storage in
+            storage = storage.filter { $0.value.expiresAt > now }
+            if storage.count >= maxCacheEntries, storage[key] == nil,
+               let oldestKey = storage.min(by: { $0.value.insertedAt < $1.value.insertedAt })?.key {
+                storage.removeValue(forKey: oldestKey)
+            }
+            storage[key] = entry
+        }
+    }
+
+    /// 按当前系统语言（简繁互备、英文兜底）并发流式检索多个公开数据源，快源先行回调并受软超时保护
+    public static func searchStream(
+        query: String,
+        language: PreferredMetadataLanguage = .current(),
+        steamAppId: String? = nil,
+        dlsiteId: String? = nil
+    ) -> AsyncStream<[GameMetadataCandidate]> {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var sourceTasks: [@Sendable () async -> SourceBatch] = []
+
+        if let steamAppId {
+            sourceTasks.append {
+                if let hit = await GameMetadataSteamSource.fetchByAppId(steamAppId, language: language) {
+                    return .candidates([hit])
+                }
+                return .candidates([])
+            }
+        }
+        if let id = dlsiteId ?? (trimmed.isEmpty ? nil : GameMetadataExtractor.detectDlsiteId(in: trimmed)) {
+            sourceTasks.append {
+                if let hit = await GameMetadataSources.fetchDLsite(productId: id, language: language) {
+                    return .candidates([hit])
+                }
+                return .candidates([])
+            }
+        }
+        if !trimmed.isEmpty {
+            sourceTasks.append {
+                .candidates(await GameMetadataSteamSource.search(query: trimmed, language: language))
+            }
+            sourceTasks.append {
+                .candidates(await GameMetadataSources.searchVNDB(query: trimmed, language: language))
+            }
+            sourceTasks.append {
+                .nextmoe(await GameMetadataNextmoeSource.search(query: trimmed, language: language))
+            }
+            if language.isChinese || language.isJapanese {
+                sourceTasks.append {
+                    .candidates(await GameMetadataSources.searchBangumi(query: trimmed, language: language))
+                }
+            }
+            if language.isChinese {
+                sourceTasks.append {
+                    .candidates(await GameMetadataSources.searchYMGal(query: trimmed))
+                }
+            }
+        }
+
+        return searchStream(
+            query: trimmed,
+            language: language,
+            steamAppId: steamAppId,
+            dlsiteId: dlsiteId,
+            deadline: .seconds(5),
+            useCache: true,
+            sourceTasks: sourceTasks
+        )
+    }
+
+    static func searchStream(
+        query: String,
+        language: PreferredMetadataLanguage = .current(),
+        steamAppId: String? = nil,
+        dlsiteId: String? = nil,
+        deadline: Duration = .seconds(5),
+        useCache: Bool = true,
+        sourceTasks: [@Sendable () async -> SourceBatch]
+    ) -> AsyncStream<[GameMetadataCandidate]> {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = SearchCacheKey(
+            query: GameMetadataExtractor.normalizeForMatch(trimmed),
+            languageCode: language.isoLanguageCode,
+            steamAppId: steamAppId,
+            dlsiteId: dlsiteId
+        )
+
+        return AsyncStream { continuation in
+            guard !trimmed.isEmpty || steamAppId != nil || dlsiteId != nil else {
+                continuation.finish()
+                return
+            }
+
+            if useCache, let cached = getCached(for: cacheKey, in: searchCache) {
+                continuation.yield(cached)
+                continuation.finish()
+                return
+            }
+
+            let queries = trimmed.isEmpty ? [] : [trimmed]
+            let producerTask = Task {
+                enum GroupEvent: Sendable {
+                    case batch(SourceBatch)
+                    case deadline
+                }
+
+                var merged: [GameMetadataCandidate] = []
+                var seenIds = Set<String>()
+                var nextmoeWorks: [NextmoeResolvedWork] = []
+                var seenNextmoeIds = Set<String>()
+                var lastEmitted: [GameMetadataCandidate]?
+                var didYield = false
+                var timedOut = false
+                var remainingSources = sourceTasks.count
+
+                if remainingSources > 0 {
+                    await withTaskGroup(of: GroupEvent?.self) { group in
+                        group.addTask {
+                            do {
+                                try await Task.sleep(for: deadline)
+                                return .deadline
+                            } catch {
+                                return nil
+                            }
+                        }
+
+                        for sourceTask in sourceTasks {
+                            group.addTask {
+                                guard !Task.isCancelled else { return nil }
+                                return .batch(await sourceTask())
+                            }
+                        }
+
+                        for await event in group {
+                            guard let event else { continue }
+                            if Task.isCancelled {
+                                group.cancelAll()
+                                break
+                            }
+                            switch event {
+                            case .deadline:
+                                timedOut = true
+                                group.cancelAll()
+                            case let .batch(batch):
+                                remainingSources -= 1
+                                var updated = false
+                                switch batch {
+                                case let .candidates(items):
+                                    for item in items where seenIds.insert(item.id).inserted {
+                                        merged.append(item)
+                                        updated = true
+                                    }
+                                case let .nextmoe(works):
+                                    for work in works {
+                                        if seenNextmoeIds.insert(work.candidate.id).inserted {
+                                            nextmoeWorks.append(work)
+                                            updated = true
+                                        }
+                                        if seenIds.insert(work.candidate.id).inserted {
+                                            merged.append(work.candidate)
+                                            updated = true
+                                        }
+                                    }
+                                }
+                                if updated {
+                                    let ranked = rankCandidates(merged, against: queries)
+                                    let enriched = preEnrichCandidatesInBatch(
+                                        ranked,
+                                        nextmoeWorks: nextmoeWorks,
+                                        language: language
+                                    )
+                                    lastEmitted = enriched
+                                    didYield = true
+                                    continuation.yield(enriched)
+                                }
+                                if remainingSources <= 0 {
+                                    group.cancelAll()
+                                }
+                            }
+                            if timedOut || remainingSources <= 0 {
+                                break
+                            }
+                        }
+                    }
+                }
+
+                if !Task.isCancelled {
+                    if !didYield {
+                        continuation.yield([])
+                    }
+                    if !timedOut, useCache, let finalResult = lastEmitted, !finalResult.isEmpty {
+                        setCached(finalResult, for: cacheKey, in: searchCache)
+                    }
+                }
+                continuation.finish()
+            }
+
+            continuation.onTermination = { _ in
+                producerTask.cancel()
+            }
+        }
+    }
+
     /// 按当前系统语言（简繁互备、英文兜底）并发检索多个公开数据源，并预补全候选语言信息
     public static func search(
         query: String,
@@ -62,49 +323,16 @@ public enum GameMetadataService {
         steamAppId: String? = nil,
         dlsiteId: String? = nil
     ) async -> [GameMetadataCandidate] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || steamAppId != nil || dlsiteId != nil else { return [] }
-
-        async let steamExact: GameMetadataCandidate? = {
-            guard let steamAppId else { return nil }
-            return await GameMetadataSteamSource.fetchByAppId(steamAppId, language: language)
-        }()
-        async let dlsiteExact: GameMetadataCandidate? = {
-            if let id = dlsiteId {
-                return await GameMetadataSources.fetchDLsite(productId: id, language: language)
-            }
-            if let detected = GameMetadataExtractor.detectDlsiteId(in: trimmed) {
-                return await GameMetadataSources.fetchDLsite(productId: detected, language: language)
-            }
-            return nil
-        }()
-        async let steamResults = trimmed.isEmpty
-            ? [] : GameMetadataSteamSource.search(query: trimmed, language: language)
-        async let vndbResults = trimmed.isEmpty
-            ? [] : GameMetadataSources.searchVNDB(query: trimmed, language: language)
-        async let nextmoeResults = trimmed.isEmpty
-            ? [] : GameMetadataNextmoeSource.search(query: trimmed, language: language)
-        async let bgmResults = (!trimmed.isEmpty && (language.isChinese || language.isJapanese))
-            ? GameMetadataSources.searchBangumi(query: trimmed, language: language) : []
-        async let ymgalResults = (!trimmed.isEmpty && language.isChinese)
-            ? GameMetadataSources.searchYMGal(query: trimmed) : []
-
-        let (steamById, dlsiteById, steamList, vndbList, nextmoeList, bgmList, ymgalList) =
-            await (steamExact, dlsiteExact, steamResults, vndbResults, nextmoeResults, bgmResults, ymgalResults)
-
-        var merged: [GameMetadataCandidate] = []
-        var seenIds = Set<String>()
-        let appendUnique: (GameMetadataCandidate) -> Void = { item in
-            if seenIds.insert(item.id).inserted { merged.append(item) }
+        var latest: [GameMetadataCandidate] = []
+        for await batch in searchStream(
+            query: query,
+            language: language,
+            steamAppId: steamAppId,
+            dlsiteId: dlsiteId
+        ) {
+            latest = batch
         }
-        if let steamById { appendUnique(steamById) }
-        if let dlsiteById { appendUnique(dlsiteById) }
-        for item in steamList + bgmList + nextmoeList.map(\.candidate) + vndbList + ymgalList {
-            appendUnique(item)
-        }
-
-        let ranked = rankCandidates(merged, against: trimmed.isEmpty ? [] : [trimmed])
-        return preEnrichCandidatesInBatch(ranked, nextmoeWorks: nextmoeList, language: language)
+        return latest
     }
 
     /// 从可执行文件提取多维线索并渐进式模糊搜索，按系统语言优先合并结果
@@ -132,7 +360,7 @@ public enum GameMetadataService {
             for item in initial where seenIds.insert(item.id).inserted { allCandidates.append(item) }
         }
 
-        for query in extracted.queries.prefix(3) {
+        for query in extracted.queries.prefix(2) {
             let hasExactPinHit = (extracted.steamAppId.map { appId in
                 allCandidates.contains { $0.metadata.source == .steam && $0.metadata.externalId == appId }
             } ?? false) || (extracted.dlsiteId.map { dlId in
@@ -200,6 +428,11 @@ public enum GameMetadataService {
             return candidate
         }
 
+        let cacheKey = EnrichCacheKey(candidateId: candidate.id, languageCode: language.isoLanguageCode)
+        if let cached = getCached(for: cacheKey, in: enrichCache) {
+            return cached
+        }
+
         let queries = uniqueNonEmpty([
             candidate.metadata.localizedName,
             candidate.metadata.chineseName,
@@ -212,31 +445,60 @@ public enum GameMetadataService {
             && candidate.aliases.isEmpty
             && candidate.metadata.developer == nil
             && candidate.metadata.releaseDate == nil
-        guard !queries.isEmpty || steamExactAppId != nil else { return candidate }
+        let ymgalExactGid: Int? = (candidate.metadata.source == .ymgal && candidate.metadata.summary == nil)
+            ? candidate.metadata.externalId.flatMap(Int.init)
+            : nil
+        guard !queries.isEmpty || steamExactAppId != nil || ymgalExactGid != nil else { return candidate }
 
         let vndbId = candidate.metadata.source == .vndb ? candidate.metadata.externalId : nil
+        var effectiveAnchor = candidate
         var pool: [GameMetadataCandidate] = [candidate]
         var verifiedIDs: Set<String> = []
+        let result: GameMetadataCandidate
 
         if language.isChinese || language.isJapanese {
             async let steamExactTask: GameMetadataCandidate? = {
                 guard shouldFetchSteamDetails, let steamExactAppId else { return nil }
                 return await GameMetadataSteamSource.fetchByAppId(steamExactAppId, language: language)
             }()
+            async let ymgalDetailTask: (summary: String?, coverURL: String?)? = {
+                guard let ymgalExactGid else { return nil }
+                return await GameMetadataSources.fetchYMGalDetail(gid: ymgalExactGid)
+            }()
             async let nextmoeHit = queries.isEmpty ? nil : GameMetadataNextmoeSource.findMatchingWork(
                 forVndbId: vndbId, queries: queries, language: language
             )
             async let bgmSearchHits: [GameMetadataCandidate] = queries.isEmpty
                 ? [] : GameMetadataSources.searchBangumi(query: queries[0], language: language, limit: 6)
-            async let ymgalHits: [GameMetadataCandidate] = (!queries.isEmpty && language.isChinese)
-                ? GameMetadataSources.searchYMGal(query: queries[0], limit: 4) : []
+            async let ymgalHits: [GameMetadataCandidate] = (
+                ymgalExactGid == nil && !queries.isEmpty && language.isChinese
+            ) ? GameMetadataSources.searchYMGal(query: queries[0], limit: 4) : []
 
-            let (steamExact, resolvedNextmoe, bgmList, ymgalList) =
-                await (steamExactTask, nextmoeHit, bgmSearchHits, ymgalHits)
+            let (steamExact, ymgalDetail, resolvedNextmoe, bgmList, ymgalList) =
+                await (steamExactTask, ymgalDetailTask, nextmoeHit, bgmSearchHits, ymgalHits)
 
             if let steamExact {
-                pool.append(steamExact)
+                if steamExact.id == candidate.id {
+                    pool[0] = steamExact
+                    effectiveAnchor = steamExact
+                } else {
+                    pool.append(steamExact)
+                }
                 verifiedIDs.insert(steamExact.id)
+            }
+            if let ymgalDetail {
+                var updatedMeta = candidate.metadata
+                if let summary = ymgalDetail.summary { updatedMeta.summary = summary }
+                if let coverURL = ymgalDetail.coverURL { updatedMeta.coverURL = coverURL }
+                let updatedCandidate = GameMetadataCandidate(
+                    id: candidate.id,
+                    displayName: candidate.displayName,
+                    metadata: updatedMeta,
+                    aliases: candidate.aliases
+                )
+                pool[0] = updatedCandidate
+                effectiveAnchor = updatedCandidate
+                verifiedIDs.insert(updatedCandidate.id)
             }
             if let resolvedNextmoe {
                 pool.append(resolvedNextmoe.candidate)
@@ -251,28 +513,65 @@ public enum GameMetadataService {
             pool.append(contentsOf: bgmList + ymgalList)
 
             var merged = mergeMatchingCandidates(
-                anchor: candidate,
+                anchor: effectiveAnchor,
                 candidates: pool,
                 language: language,
                 verifiedSameWorkIDs: verifiedIDs
             )
-            if needsLocalizationEnrichment(merged, language: language),
-               steamExactAppId == nil,
-               let primaryQuery = queries.first {
-                let steamFallback = await GameMetadataSteamSource.search(
-                    query: primaryQuery, language: language, limit: 2
-                )
+            if needsLocalizationEnrichment(merged, language: language) {
+                let ymgalFallbackCandidate: GameMetadataCandidate? = (ymgalExactGid == nil && language.isChinese)
+                    ? ymgalList.first { item in
+                        item.metadata.summary == nil
+                            && item.metadata.externalId.flatMap(Int.init) != nil
+                            && isSameGame(effectiveAnchor, item)
+                    }
+                    : nil
+                async let steamFallbackTask: [GameMetadataCandidate] = {
+                    guard steamExactAppId == nil, let primaryQuery = queries.first else { return [] }
+                    return await GameMetadataSteamSource.search(
+                        query: primaryQuery,
+                        language: language,
+                        limit: 1,
+                        fetchDetails: true
+                    )
+                }()
+                async let ymgalFallbackDetailTask: (summary: String?, coverURL: String?)? = {
+                    guard let gid = ymgalFallbackCandidate?.metadata.externalId.flatMap(Int.init) else {
+                        return nil
+                    }
+                    return await GameMetadataSources.fetchYMGalDetail(gid: gid)
+                }()
+
+                let (steamFallback, ymgalFallbackDetail) = await (steamFallbackTask, ymgalFallbackDetailTask)
+                var addedFallback = false
                 if !steamFallback.isEmpty {
                     pool.append(contentsOf: steamFallback)
+                    addedFallback = true
+                }
+                if let baseYmgal = ymgalFallbackCandidate, let detail = ymgalFallbackDetail {
+                    var updatedMeta = baseYmgal.metadata
+                    if let summary = detail.summary { updatedMeta.summary = summary }
+                    if let coverURL = detail.coverURL { updatedMeta.coverURL = coverURL }
+                    let enrichedYmgal = GameMetadataCandidate(
+                        id: baseYmgal.id,
+                        displayName: baseYmgal.displayName,
+                        metadata: updatedMeta,
+                        aliases: baseYmgal.aliases
+                    )
+                    pool.append(enrichedYmgal)
+                    verifiedIDs.insert(enrichedYmgal.id)
+                    addedFallback = true
+                }
+                if addedFallback {
                     merged = mergeMatchingCandidates(
-                        anchor: candidate,
+                        anchor: effectiveAnchor,
                         candidates: pool,
                         language: language,
                         verifiedSameWorkIDs: verifiedIDs
                     )
                 }
             }
-            return buildEnrichedCandidate(from: merged, base: candidate)
+            result = buildEnrichedCandidate(from: merged, base: effectiveAnchor)
         } else {
             async let nextmoeHit = queries.isEmpty ? nil : GameMetadataNextmoeSource.findMatchingWork(
                 forVndbId: vndbId, queries: queries, language: language
@@ -283,7 +582,12 @@ public enum GameMetadataService {
                     return [exact]
                 }
                 guard steamExactAppId == nil, let primaryQuery = queries.first else { return [] }
-                return await GameMetadataSteamSource.search(query: primaryQuery, language: language, limit: 2)
+                return await GameMetadataSteamSource.search(
+                    query: primaryQuery,
+                    language: language,
+                    limit: 1,
+                    fetchDetails: true
+                )
             }()
 
             let (resolvedNextmoe, steamList) = await (nextmoeHit, steamTask)
@@ -292,18 +596,27 @@ public enum GameMetadataService {
                 verifiedIDs.insert(resolvedNextmoe.candidate.id)
             }
             if steamExactAppId != nil, let exactSteam = steamList.first {
+                if exactSteam.id == candidate.id {
+                    pool[0] = exactSteam
+                    effectiveAnchor = exactSteam
+                }
                 verifiedIDs.insert(exactSteam.id)
             }
             pool.append(contentsOf: steamList)
 
             let merged = mergeMatchingCandidates(
-                anchor: candidate,
+                anchor: effectiveAnchor,
                 candidates: pool,
                 language: language,
                 verifiedSameWorkIDs: verifiedIDs
             )
-            return buildEnrichedCandidate(from: merged, base: candidate)
+            result = buildEnrichedCandidate(from: merged, base: effectiveAnchor)
         }
+
+        if !Task.isCancelled {
+            setCached(result, for: cacheKey, in: enrichCache)
+        }
+        return result
     }
 
     private static func buildEnrichedCandidate(
@@ -365,7 +678,12 @@ public enum GameMetadataService {
         let titlesByIndex = candidates.map(candidateTitles)
 
         return candidates.enumerated().map { idx, candidate in
-            guard needsEnrichment[idx] else {
+            let needsKunMetadataFill = candidate.metadata.source == .kun && (
+                candidate.metadata.releaseDate == nil
+                    || candidate.metadata.score == nil
+                    || candidate.metadata.tags.isEmpty
+            )
+            guard needsEnrichment[idx] || needsKunMetadataFill else {
                 return candidate
             }
             var matchedPool: [GameMetadataCandidate] = [candidate]
@@ -377,8 +695,9 @@ public enum GameMetadataService {
                 verifiedIDs.insert(refKun.id)
             }
             let anchorTitles = titlesByIndex[idx]
+            let allowVndbMetadataDonor = !needsEnrichment[idx] && needsKunMetadataFill
             for (otherIdx, other) in candidates.enumerated() where other.id != candidate.id
-                && (!needsEnrichment[otherIdx] || other.metadata.source != .vndb) {
+                && (allowVndbMetadataDonor || !needsEnrichment[otherIdx] || other.metadata.source != .vndb) {
                 if hasMatchingTitle(anchorTitles, titlesByIndex[otherIdx]) {
                     matchedPool.append(other)
                     verifiedIDs.insert(other.id)
@@ -475,7 +794,7 @@ public enum GameMetadataService {
     }
 
     /// 仅从同一作品（与锚点标题高度相似或外部 ID 精确关联）的候选中按系统语言优先补全缺失字段
-    private static func mergeMatchingCandidates(
+    static func mergeMatchingCandidates(
         anchor: GameMetadataCandidate,
         candidates: [GameMetadataCandidate],
         language: PreferredMetadataLanguage,
@@ -487,8 +806,19 @@ public enum GameMetadataService {
                 || isSameGame(anchor, candidate)
         }
         let orderedSources = orderedSources(for: language)
-        let prioritized = orderedSources.compactMap { source in
-            sameWork.first(where: { $0.metadata.source == source })?.metadata
+        let prioritized = orderedSources.flatMap { source in
+            sameWork
+                .filter { $0.metadata.source == source }
+                .sorted { lhs, rhs in
+                    let lhsHasSummary = lhs.metadata.summary.trimmedNonEmpty != nil
+                    let rhsHasSummary = rhs.metadata.summary.trimmedNonEmpty != nil
+                    if lhsHasSummary != rhsHasSummary { return lhsHasSummary }
+                    let lhsVerified = verifiedSameWorkIDs.contains(lhs.id)
+                    let rhsVerified = verifiedSameWorkIDs.contains(rhs.id)
+                    if lhsVerified != rhsVerified { return lhsVerified }
+                    return false
+                }
+                .map(\.metadata)
         }
         let metas = prioritized.isEmpty ? [anchor.metadata] : prioritized
 
@@ -567,6 +897,11 @@ public enum GameMetadataService {
         }) {
             return fallbackMatch
         }
+        if language != .en, let englishFallback = summaries.first(where: {
+            GameMetadataExtractor.matchesPreferredLanguage($0, language: .en)
+        }) {
+            return englishFallback
+        }
         return firstNonEmpty(metas.map(\.summary))
     }
 
@@ -586,7 +921,7 @@ public enum GameMetadataService {
     private static func orderedSources(for language: PreferredMetadataLanguage) -> [MetadataSource] {
         switch language {
         case .zhHans, .zhHant:
-            return [.dlsite, .kun, .bgm, .steam, .ymgal, .vndb]
+            return [.dlsite, .bgm, .steam, .ymgal, .kun, .vndb]
         case .ja:
             return [.dlsite, .kun, .steam, .bgm, .vndb]
         case .ko:

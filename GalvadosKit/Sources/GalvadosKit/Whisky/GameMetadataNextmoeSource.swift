@@ -35,27 +35,7 @@ enum GameMetadataNextmoeSource {
         limit: Int = 5
     ) async -> [NextmoeResolvedWork] {
         let works = await searchWorksRaw(query: query, language: language, limit: limit)
-        guard !works.isEmpty else { return [] }
-
-        let detailCount = min(2, works.count)
-        let detailed = await withTaskGroup(of: (Int, NextmoeResolvedWork?).self) { group in
-            for index in 0..<detailCount {
-                let workId = works[index].id
-                group.addTask {
-                    let full = await fetchById(workId, language: language)
-                    return (index, full)
-                }
-            }
-            var map: [Int: NextmoeResolvedWork] = [:]
-            for await (index, resolved) in group {
-                if let resolved { map[index] = resolved }
-            }
-            return map
-        }
-
-        return works.enumerated().map { index, work in
-            detailed[index] ?? transformWork(work, language: language)
-        }
+        return works.map { transformWork($0, language: language) }
     }
 
     static func fetchById(
@@ -73,7 +53,11 @@ enum GameMetadataNextmoeSource {
             URLQueryItem(name: "spoiler", value: "none")
         ]
         guard let url = components?.url,
-              let data = await getData(url: url, language: language),
+              let data = await getData(
+                  url: url,
+                  language: language,
+                  timeoutInterval: GameMetadataSources.detailTimeout
+              ),
               let work = try? JSONDecoder().decode(NextmoeWorkDTO.self, from: data),
               isGameWork(work) else {
             return nil
@@ -100,12 +84,20 @@ enum GameMetadataNextmoeSource {
             }
             if let normalizedVndb,
                let exactByRef = newHits.first(where: { extractRefs($0).vndbId == normalizedVndb }) {
-                return await fetchById(exactByRef.id, language: language)
+                let resolved = transformWork(exactByRef, language: language)
+                if resolved.candidate.metadata.summary != nil {
+                    return resolved
+                }
+                return await fetchById(exactByRef.id, language: language) ?? resolved
             }
         }
 
         if let bestHit = pickBestTitleHit(in: candidates, queries: queries) {
-            return await fetchById(bestHit.id, language: language)
+            let resolved = transformWork(bestHit, language: language)
+            if resolved.candidate.metadata.summary != nil {
+                return resolved
+            }
+            return await fetchById(bestHit.id, language: language) ?? resolved
         }
         return nil
     }
@@ -119,18 +111,25 @@ enum GameMetadataNextmoeSource {
         guard !trimmed.isEmpty else { return [] }
 
         var components = URLComponents(string: "\(baseURL)/works")
+        // 仅在列表请求内联 titles/companies/refs/intros，避免额外 Hop 2；
+        // 不加入 releases（HTTP 400）或 tags/ratings（显著拖慢后端列表接口）
         components?.queryItems = [
             URLQueryItem(name: "q", value: trimmed),
             URLQueryItem(name: "nsfw", value: "true"),
+            URLQueryItem(name: "spoiler", value: "none"),
             URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "include", value: "titles,companies,refs"),
+            URLQueryItem(name: "include", value: "titles,companies,refs,intros"),
             URLQueryItem(
                 name: "fields",
-                value: "medium,display_name,latin,localized,olang,cover,titles,companies,refs"
+                value: "medium,display_name,latin,localized,olang,cover,titles,companies,refs,intros"
             )
         ]
         guard let url = components?.url,
-              let data = await getData(url: url, language: language),
+              let data = await getData(
+                  url: url,
+                  language: language,
+                  timeoutInterval: GameMetadataSources.searchTimeout
+              ),
               let resp = try? JSONDecoder().decode(NextmoeListDTO.self, from: data) else {
             return []
         }
@@ -238,16 +237,31 @@ enum GameMetadataNextmoeSource {
         _ work: NextmoeWorkDTO,
         language: PreferredMetadataLanguage
     ) -> String? {
-        let intros = (work.intros ?? []).filter { $0.value.trimmedNonEmpty != nil }
-        guard !intros.isEmpty else { return nil }
+        let intros = (work.intros ?? []).map { (lang: $0.lang, value: $0.value, isMachine: $0.isMachine) }
+        return resolvePreferredIntro(from: intros, language: language)
+    }
 
-        // 第一轮优先非机翻，第二轮允许同语种机翻，英文在 introLanguagePrefixes 末尾作为兜底
-        for preferNonMachine in [true, false] {
-            for prefix in language.introLanguagePrefixes {
-                if let hit = intros.first(where: {
-                    $0.lang.lowercased().hasPrefix(prefix) && (!preferNonMachine || $0.isMachine != true)
-                }) {
-                    return GameMetadataExtractor.cleanMarkup(hit.value)
+    static func resolvePreferredIntro(
+        from intros: [(lang: String, value: String, isMachine: Bool?)],
+        language: PreferredMetadataLanguage
+    ) -> String? {
+        let validIntros = intros.filter { $0.value.trimmedNonEmpty != nil }
+        guard !validIntros.isEmpty else { return nil }
+
+        // 目标语言（含机翻）始终优先于英文兜底，避免英文人工简介抢占中文/日文机翻简介
+        let targetPrefixes = language == .en
+            ? ["en"]
+            : language.introLanguagePrefixes.filter { $0 != "en" }
+        let fallbackPrefixes = language == .en ? [] : ["en"]
+
+        for prefixes in [targetPrefixes, fallbackPrefixes] where !prefixes.isEmpty {
+            for preferNonMachine in [true, false] {
+                for prefix in prefixes {
+                    if let hit = validIntros.first(where: {
+                        $0.lang.lowercased().hasPrefix(prefix) && (!preferNonMachine || $0.isMachine != true)
+                    }) {
+                        return GameMetadataExtractor.cleanMarkup(hit.value)
+                    }
                 }
             }
         }
@@ -307,14 +321,18 @@ enum GameMetadataNextmoeSource {
         work.medium == "galgame" || work.medium == "doujin_game"
     }
 
-    private static func getData(url: URL, language: PreferredMetadataLanguage) async -> Data? {
+    private static func getData(
+        url: URL,
+        language: PreferredMetadataLanguage,
+        timeoutInterval: TimeInterval = GameMetadataSources.detailTimeout
+    ) async -> Data? {
         await GameMetadataSources.getRequest(
             url: url,
             headers: [
                 "Accept": "application/json",
                 "Accept-Language": language.acceptLanguageHeader
             ],
-            timeoutInterval: 12
+            timeoutInterval: timeoutInterval
         )
     }
 }

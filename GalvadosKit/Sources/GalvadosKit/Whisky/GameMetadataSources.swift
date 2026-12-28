@@ -17,13 +17,23 @@
 //
 
 import Foundation
-import os
 
 /// 负责向 Bangumi、VNDB、YMGal、DLsite 发起多语言 HTTP 请求并转换为统一候选模型
 enum GameMetadataSources {
     private static let userAgent = "Whisky/2.3.5 (https://github.com/Whisky-App/Whisky)"
-    private static let requestTimeout: TimeInterval = 12
+    static let searchTimeout: TimeInterval = 5
+    static let detailTimeout: TimeInterval = 8
     private static let sensitiveTags: Set<String> = ["台独", "港独", "藏独", "分裂", "反华", "辱华"]
+
+    static let metadataSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 10
+        config.httpMaximumConnectionsPerHost = 6
+        config.waitsForConnectivity = false
+        config.urlCache = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 0)
+        return URLSession(configuration: config)
+    }()
 
     // MARK: - Bangumi API
 
@@ -36,7 +46,7 @@ enum GameMetadataSources {
             return []
         }
         let body: [String: Any] = ["keyword": query, "filter": ["type": [4]]]
-        guard let data = await postJSON(url: url, body: body),
+        guard let data = await postJSON(url: url, body: body, timeoutInterval: searchTimeout),
               let response = try? JSONDecoder().decode(BgmSearchResponse.self, from: data) else {
             return []
         }
@@ -50,7 +60,11 @@ enum GameMetadataSources {
         let trimmed = subjectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let url = URL(string: "https://api.bgm.tv/v0/subjects/\(trimmed)"),
-              let data = await getRequest(url: url, headers: ["Accept": "application/json"]),
+              let data = await getRequest(
+                  url: url,
+                  headers: ["Accept": "application/json"],
+                  timeoutInterval: detailTimeout
+              ),
               let subject = try? JSONDecoder().decode(BgmSubject.self, from: data) else {
             return nil
         }
@@ -69,9 +83,19 @@ enum GameMetadataSources {
         let score = (subject.rating?.score ?? 0) > 0 ? subject.rating?.score : nil
         let developer = extractBangumiDeveloper(subject.infobox)
 
-        // 仅中文系统采用 Bangumi 的中文标题和中文简介；日语系统优先采用原名
+        // 中文系统使用 Bangumi 中文标题与简介；日语系统优先原名，并在简介确实为日语时保留
         let localizedTitle = language.isChinese ? (cleanCn ?? subject.name) : subject.name
-        let summary = language.isChinese ? GameMetadataExtractor.cleanMarkup(subject.summary) : nil
+        let cleanedSummary = GameMetadataExtractor.cleanMarkup(subject.summary)
+        let summary: String?
+        if language.isChinese {
+            summary = cleanedSummary
+        } else if language.isJapanese,
+                  let cleanedSummary,
+                  GameMetadataExtractor.matchesPreferredLanguage(cleanedSummary, language: .ja) {
+            summary = cleanedSummary
+        } else {
+            summary = nil
+        }
         let metadata = GameMetadata(
             originalName: subject.name,
             chineseName: cleanCn,
@@ -130,7 +154,7 @@ enum GameMetadataSources {
             "results": limit
         ]
         if !isId { body["sort"] = "searchrank" }
-        guard let data = await postJSON(url: url, body: body),
+        guard let data = await postJSON(url: url, body: body, timeoutInterval: searchTimeout),
               let response = try? JSONDecoder().decode(VndbResponse.self, from: data) else {
             return []
         }
@@ -201,7 +225,7 @@ enum GameMetadataSources {
     // MARK: - YMGal API
 
     static func searchYMGal(query: String, limit: Int = 6) async -> [GameMetadataCandidate] {
-        guard let token = await fetchYMGalToken(),
+        guard let token = await YMGalTokenProvider.shared.getToken(),
               var components = URLComponents(string: "https://www.ymgal.games/open/archive/search-game") else {
             return []
         }
@@ -212,17 +236,21 @@ enum GameMetadataSources {
             URLQueryItem(name: "pageSize", value: String(limit))
         ]
         guard let url = components.url,
-              let data = await getRequest(url: url, headers: [
-                  "Authorization": "Bearer \(token)",
-                  "version": "1",
-                  "Accept": "application/json;charset=utf-8"
-              ]),
+              let data = await getRequest(
+                  url: url,
+                  headers: [
+                      "Authorization": "Bearer \(token)",
+                      "version": "1",
+                      "Accept": "application/json;charset=utf-8"
+                  ],
+                  timeoutInterval: searchTimeout
+              ),
               let envelope = try? JSONDecoder().decode(YmgalEnvelope<YmgalPage>.self, from: data),
               let list = envelope.data?.result, !list.isEmpty else {
             return []
         }
 
-        var candidates = list.map { item -> GameMetadataCandidate in
+        return list.map { item -> GameMetadataCandidate in
             let zhName = item.chineseName?.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanZh = (zhName?.isEmpty == false) ? zhName : nil
             let metadata = GameMetadata(
@@ -242,65 +270,69 @@ enum GameMetadataSources {
                 aliases: [item.name, cleanZh].compactMap { $0 }
             )
         }
-        if let first = list.first, let detail = await fetchYMGalDetail(gid: first.id, token: token) {
-            candidates[0] = enrichYMGalCandidate(candidates[0], detail: detail)
-        }
-        return candidates
     }
 
-    private static let ymgalTokenCache = OSAllocatedUnfairLock<(token: String, expiresAt: Date)?>(initialState: nil)
-
-    private static func fetchYMGalToken() async -> String? {
-        if let cached = ymgalTokenCache.withLock({ $0 }), cached.expiresAt > Date.now {
-            return cached.token
-        }
-        var components = URLComponents(string: "https://www.ymgal.games/oauth/token")
-        components?.queryItems = [
-            URLQueryItem(name: "grant_type", value: "client_credentials"),
-            URLQueryItem(name: "client_id", value: "ymgal"),
-            URLQueryItem(name: "client_secret", value: "luna0327"),
-            URLQueryItem(name: "scope", value: "public")
-        ]
-        guard let url = components?.url,
-              let data = await getRequest(url: url),
-              let resp = try? JSONDecoder().decode(YmgalTokenResponse.self, from: data) else {
+    static func fetchYMGalDetail(gid: Int) async -> (summary: String?, coverURL: String?)? {
+        guard let token = await YMGalTokenProvider.shared.getToken(),
+              let url = URL(string: "https://www.ymgal.games/open/archive?gid=\(gid)"),
+              let data = await getRequest(
+                  url: url,
+                  headers: [
+                      "Authorization": "Bearer \(token)",
+                      "version": "1",
+                      "Accept": "application/json;charset=utf-8"
+                  ],
+                  timeoutInterval: detailTimeout
+              ),
+              let envelope = try? JSONDecoder().decode(YmgalEnvelope<YmgalArchiveData>.self, from: data),
+              let detail = envelope.data?.game else {
             return nil
         }
-        let ttl = max(60, min(resp.expiresIn ?? 1800, 7200) - 60)
-        ymgalTokenCache.withLock { $0 = (resp.accessToken, Date.now.addingTimeInterval(ttl)) }
-        return resp.accessToken
+        return (GameMetadataExtractor.cleanMarkup(detail.introduction), detail.mainImg?.trimmedNonEmpty)
     }
 
-    private static func fetchYMGalDetail(gid: Int, token: String) async -> YmgalGameDetail? {
-        guard let url = URL(string: "https://www.ymgal.games/open/archive?gid=\(gid)"),
-              let data = await getRequest(url: url, headers: [
-                  "Authorization": "Bearer \(token)",
-                  "version": "1",
-                  "Accept": "application/json;charset=utf-8"
-              ]),
-              let envelope = try? JSONDecoder().decode(YmgalEnvelope<YmgalArchiveData>.self, from: data) else {
-            return nil
-        }
-        return envelope.data?.game
-    }
+    private actor YMGalTokenProvider {
+        static let shared = YMGalTokenProvider()
 
-    private static func enrichYMGalCandidate(
-        _ base: GameMetadataCandidate,
-        detail: YmgalGameDetail
-    ) -> GameMetadataCandidate {
-        var updated = base.metadata
-        if let intro = GameMetadataExtractor.cleanMarkup(detail.introduction) {
-            updated.summary = intro
+        private var cached: (token: String, expiresAt: Date)?
+        private var inFlightTask: Task<String?, Never>?
+
+        func getToken() async -> String? {
+            if let cached, cached.expiresAt > Date.now {
+                return cached.token
+            }
+            if let inFlightTask {
+                return await inFlightTask.value
+            }
+            let task = Task<String?, Never> {
+                var components = URLComponents(string: "https://www.ymgal.games/oauth/token")
+                components?.queryItems = [
+                    URLQueryItem(name: "grant_type", value: "client_credentials"),
+                    URLQueryItem(name: "client_id", value: "ymgal"),
+                    URLQueryItem(name: "client_secret", value: "luna0327"),
+                    URLQueryItem(name: "scope", value: "public")
+                ]
+                guard let url = components?.url,
+                      let data = await GameMetadataSources.getRequest(
+                          url: url,
+                          timeoutInterval: GameMetadataSources.searchTimeout
+                      ),
+                      let resp = try? JSONDecoder().decode(YmgalTokenResponse.self, from: data) else {
+                    return nil
+                }
+                let ttl = max(60, min(resp.expiresIn ?? 1800, 7200) - 60)
+                store(token: resp.accessToken, expiresAt: Date.now.addingTimeInterval(ttl))
+                return resp.accessToken
+            }
+            inFlightTask = task
+            let token = await task.value
+            inFlightTask = nil
+            return token
         }
-        if let mainImg = detail.mainImg, !mainImg.isEmpty {
-            updated.coverURL = mainImg
+
+        private func store(token: String, expiresAt: Date) {
+            cached = (token, expiresAt)
         }
-        return GameMetadataCandidate(
-            id: base.id,
-            displayName: base.displayName,
-            metadata: updated,
-            aliases: base.aliases
-        )
     }
 
     // MARK: - DLsite API
@@ -343,10 +375,14 @@ enum GameMetadataSources {
             URLQueryItem(name: "locale", value: locale)
         ]
         guard let url = components?.url,
-              let data = await getRequest(url: url, headers: [
-                  "Accept": "application/json",
-                  "Cookie": "adultchecked=1; locale=\(locale)"
-              ]),
+              let data = await getRequest(
+                  url: url,
+                  headers: [
+                      "Accept": "application/json",
+                      "Cookie": "adultchecked=1; locale=\(locale)"
+                  ],
+                  timeoutInterval: detailTimeout
+              ),
               let map = try? JSONDecoder().decode([String: DlsiteProductInfo].self, from: data) else {
             return nil
         }
@@ -374,7 +410,7 @@ enum GameMetadataSources {
     static func getRequest(
         url: URL,
         headers: [String: String] = [:],
-        timeoutInterval: TimeInterval = requestTimeout
+        timeoutInterval: TimeInterval = searchTimeout
     ) async -> Data? {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeoutInterval
@@ -383,12 +419,16 @@ enum GameMetadataSources {
         return await performRequest(request)
     }
 
-    private static func postJSON(url: URL, body: [String: Any]) async -> Data? {
+    private static func postJSON(
+        url: URL,
+        body: [String: Any],
+        timeoutInterval: TimeInterval = searchTimeout
+    ) async -> Data? {
         guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = jsonData
-        request.timeoutInterval = requestTimeout
+        request.timeoutInterval = timeoutInterval
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -396,7 +436,7 @@ enum GameMetadataSources {
     }
 
     private static func performRequest(_ request: URLRequest) async -> Data? {
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await metadataSession.data(for: request),
               let httpResponse = response as? HTTPURLResponse,
               (200..<300).contains(httpResponse.statusCode) else {
             return nil

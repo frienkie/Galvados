@@ -12,12 +12,16 @@ on:
         description: 'Release tag / version (e.g. v2.3.5; defaults to MARKETING_VERSION)'
         required: false
         type: string
+      runtime_repo:
+        description: 'GitHub repository hosting Wine Libraries release (defaults to frankea/Whisky)'
+        required: false
+        type: string
       runtime_tag:
-        description: 'Release tag hosting Libraries.tar.xz (auto-detected if empty)'
+        description: 'Release tag hosting Wine Libraries (defaults to v<bundledVersion>, e.g. v4.8.5)'
         required: false
         type: string
       runtime_url:
-        description: 'Direct download URL for Libraries.tar.xz (optional override)'
+        description: 'Direct download URL for Libraries.tar.xz or Libraries.tar.gz (optional override)'
         required: false
         type: string
       publish_release:
@@ -35,6 +39,7 @@ concurrency:
 
 env:
   XCODE_VERSION: 'latest-stable'
+  DEFAULT_RUNTIME_REPO: 'frankea/Whisky'
 
 jobs:
   release-dmg:
@@ -63,6 +68,12 @@ jobs:
 
       - name: Resolve version and release tag
         id: meta
+        env:
+          INPUT_RUNTIME_REPO: ${{ inputs.runtime_repo }}
+          VAR_RUNTIME_REPO: ${{ vars.RUNTIME_REPO }}
+          INPUT_RUNTIME_TAG: ${{ inputs.runtime_tag }}
+          INPUT_RUNTIME_URL: ${{ inputs.runtime_url }}
+          VAR_RUNTIME_URL: ${{ vars.RUNTIME_TARBALL_URL }}
         run: |
           set -euo pipefail
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
@@ -76,54 +87,117 @@ jobs:
 
           VERSION_NUM="${RAW_TAG#app-}"
           VERSION_NUM="${VERSION_NUM#v}"
+
+          # 从 WhiskyWineInstaller.swift 提取 bundledVersion（例如 4.8.5），保证打包的 Wine 运行时与代码声明一致
+          BUNDLED_WINE_VER="$(awk '/bundledVersion[[:space:]]*=[[:space:]]*SemanticVersion\(/{ gsub(/.*SemanticVersion\(/, ""); gsub(/\).*/, ""); gsub(/[[:space:]]*/, ""); gsub(/,/, "."); print; exit }' GalvadosKit/Sources/GalvadosKit/WhiskyWine/WhiskyWineInstaller.swift)"
+          if [[ -z "${BUNDLED_WINE_VER:-}" ]]; then
+            echo "::error::Failed to parse WhiskyWineInstaller.bundledVersion from WhiskyWineInstaller.swift"
+            exit 1
+          fi
+
+          RUNTIME_REPO="${INPUT_RUNTIME_REPO:-${VAR_RUNTIME_REPO:-$DEFAULT_RUNTIME_REPO}}"
+          RUNTIME_TAG="${INPUT_RUNTIME_TAG:-v${BUNDLED_WINE_VER}}"
+          RUNTIME_URL="${INPUT_RUNTIME_URL:-${VAR_RUNTIME_URL:-}}"
+          RUNTIME_CACHE_KEY="$(printf '%s|%s|%s' "$RUNTIME_REPO" "$RUNTIME_TAG" "$RUNTIME_URL" | shasum -a 256 | awk '{print substr($1,1,16)}')"
+
           echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION_NUM}" >> "$GITHUB_OUTPUT"
           echo "dmg_name=Galvados-${VERSION_NUM}.dmg" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag: ${RAW_TAG}, version: ${VERSION_NUM}"
+          echo "bundled_wine_version=${BUNDLED_WINE_VER}" >> "$GITHUB_OUTPUT"
+          echo "runtime_repo=${RUNTIME_REPO}" >> "$GITHUB_OUTPUT"
+          echo "runtime_tag=${RUNTIME_TAG}" >> "$GITHUB_OUTPUT"
+          echo "runtime_url=${RUNTIME_URL}" >> "$GITHUB_OUTPUT"
+          echo "runtime_cache_key=${RUNTIME_CACHE_KEY}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${RAW_TAG}, version: ${VERSION_NUM}, Wine runtime: ${RUNTIME_REPO}@${RUNTIME_TAG}"
+
+      - name: Cache Wine runtime (Libraries.tar.xz)
+        uses: actions/cache@v4
+        with:
+          path: GalvadosWine/Libraries.tar.xz
+          key: wine-runtime-${{ steps.meta.outputs.runtime_tag }}-${{ steps.meta.outputs.runtime_cache_key }}
 
       - name: Fetch offline Wine runtime (Libraries.tar.xz)
         env:
           GH_TOKEN: ${{ github.token }}
-          RUNTIME_TAG: ${{ inputs.runtime_tag }}
-          RUNTIME_URL: ${{ inputs.runtime_url || vars.RUNTIME_TARBALL_URL }}
+          RUNTIME_REPO: ${{ steps.meta.outputs.runtime_repo }}
+          RUNTIME_TAG: ${{ steps.meta.outputs.runtime_tag }}
+          RUNTIME_URL: ${{ steps.meta.outputs.runtime_url }}
         run: |
           set -euo pipefail
           mkdir -p GalvadosWine
           TARGET="GalvadosWine/Libraries.tar.xz"
 
           if [[ -f "$TARGET" ]] && (( $(wc -c < "$TARGET") >= 50000000 )); then
-            echo "Using Libraries.tar.xz already present in workspace"
-          elif [[ -n "${RUNTIME_URL:-}" ]]; then
-            echo "Downloading Libraries.tar.xz from custom URL..."
-            curl -fL --retry 3 --retry-delay 5 -o "$TARGET" "$RUNTIME_URL"
+            echo "Using cached/workspace Libraries.tar.xz"
           else
-            if [[ -z "${RUNTIME_TAG:-}" ]]; then
-              echo "Auto-detecting latest GitHub Release containing Libraries.tar.xz..."
-              RUNTIME_TAG="$(gh api "repos/${{ github.repository }}/releases?per_page=50" \
-                --jq '[.[] | select(any(.assets[]?; .name == "Libraries.tar.xz"))][0].tag_name // empty')"
+            TMP_DIR="$(mktemp -d)"
+            trap 'rm -rf "$TMP_DIR"' EXIT
+            DOWNLOADED=""
+
+            if [[ -n "${RUNTIME_URL:-}" ]]; then
+              echo "Downloading Wine runtime from custom URL..."
+              DOWNLOADED="$TMP_DIR/runtime.archive"
+              curl -fL --retry 3 --retry-delay 5 -o "$DOWNLOADED" "$RUNTIME_URL"
+            else
+              echo "Querying release '${RUNTIME_TAG}' in '${RUNTIME_REPO}'..."
+              RELEASE_JSON="$(gh api "repos/${RUNTIME_REPO}/releases/tags/${RUNTIME_TAG}")"
+              ASSET_NAME="$(printf '%s' "$RELEASE_JSON" | jq -r '
+                (.assets[]? | select(.name == "Libraries.tar.xz") | .name),
+                (.assets[]? | select(.name == "Libraries.tar.gz") | .name)
+              ' | head -n 1)"
+              ASSET_URL="$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$ASSET_NAME" '
+                .assets[]? | select(.name == $name) | .browser_download_url
+              ' | head -n 1)"
+
+              if [[ -z "${ASSET_NAME:-}" || -z "${ASSET_URL:-}" ]]; then
+                echo "::error::Could not find Libraries.tar.xz or Libraries.tar.gz in ${RUNTIME_REPO}@${RUNTIME_TAG}."
+                exit 1
+              fi
+
+              echo "Downloading '${ASSET_NAME}' from ${RUNTIME_REPO}@${RUNTIME_TAG}..."
+              DOWNLOADED="$TMP_DIR/$ASSET_NAME"
+              if ! gh release download "$RUNTIME_TAG" \
+                --repo "$RUNTIME_REPO" \
+                --pattern "$ASSET_NAME" \
+                --dir "$TMP_DIR" \
+                --clobber; then
+                echo "gh release download failed; falling back to direct curl download..."
+                curl -fL --retry 3 --retry-delay 5 -o "$DOWNLOADED" "$ASSET_URL"
+              fi
             fi
 
-            if [[ -z "${RUNTIME_TAG:-}" ]]; then
-              echo "::error::Could not find Libraries.tar.xz in any GitHub Release of ${{ github.repository }}."
-              echo "Please upload GalvadosWine/Libraries.tar.xz to a release first, e.g.:"
-              echo "  gh release create runtime-v4.8.5 GalvadosWine/Libraries.tar.xz --title \"Runtime v4.8.5\" --prerelease"
-              exit 1
-            fi
-
-            echo "Downloading Libraries.tar.xz from release '${RUNTIME_TAG}'..."
-            gh release download "$RUNTIME_TAG" \
-              --repo "${{ github.repository }}" \
-              --pattern "Libraries.tar.xz" \
-              --dir GalvadosWine \
-              --clobber
+            # 根据真实 MIME 类型决定直接移动还是流式重封装为 .tar.xz（保留 tar 内部所有权限与符号链接）
+            MIME_TYPE="$(file -b --mime-type "$DOWNLOADED")"
+            echo "Downloaded archive MIME type: ${MIME_TYPE}"
+            case "$MIME_TYPE" in
+              application/x-xz)
+                mv "$DOWNLOADED" "$TARGET"
+                ;;
+              application/gzip|application/x-gzip)
+                if ! command -v xz >/dev/null 2>&1; then
+                  brew install xz
+                fi
+                echo "Recompressing gzip archive to Libraries.tar.xz..."
+                gzip -dc "$DOWNLOADED" | xz -T0 -6 > "${TARGET}.tmp"
+                mv "${TARGET}.tmp" "$TARGET"
+                ;;
+              *)
+                echo "::error::Unsupported Wine runtime archive MIME type: ${MIME_TYPE}"
+                exit 1
+                ;;
+            esac
           fi
 
           SIZE=$(wc -c < "$TARGET" | xargs)
-          echo "Fetched Libraries.tar.xz size: ${SIZE} bytes"
+          echo "Prepared Libraries.tar.xz size: ${SIZE} bytes"
           if (( SIZE < 50000000 )); then
             echo "::error::GalvadosWine/Libraries.tar.xz is smaller than 50 MB (${SIZE} bytes); aborting."
             exit 1
           fi
+
+          # 校验压缩包可正常读取并包含预期的 WhiskyWineVersion.plist
+          tar -xOf "$TARGET" Libraries/WhiskyWineVersion.plist >/dev/null
+          echo "Verified Libraries/WhiskyWineVersion.plist inside Libraries.tar.xz."
 
       - name: Build Galvados (Release)
         run: |

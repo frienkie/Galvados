@@ -218,6 +218,10 @@ public struct BottleWineConfig: Codable, Equatable {
     var enhancedSync: EnhancedSync = .msync
     var avxEnabled: Bool = false
     var locale: Locales = .auto
+    // 可选实时超分辨率算法；为 nil 时表示未启用超分（按注册表 RetinaMode 决定标准或原生 Retina）
+    var upscalingAlgorithm: UpscalingAlgorithm?
+    // 是否在游戏画面左上角显示超分辨率生效状态与 FPS HUD
+    var upscalingHud: Bool = false
 
     public init() {}
 
@@ -229,6 +233,8 @@ public struct BottleWineConfig: Codable, Equatable {
         self.enhancedSync = try container.decodeIfPresent(EnhancedSync.self, forKey: .enhancedSync) ?? .msync
         self.avxEnabled = try container.decodeIfPresent(Bool.self, forKey: .avxEnabled) ?? false
         self.locale = try container.decodeIfPresent(Locales.self, forKey: .locale) ?? .auto
+        self.upscalingAlgorithm = try container.decodeIfPresent(UpscalingAlgorithm.self, forKey: .upscalingAlgorithm)
+        self.upscalingHud = try container.decodeIfPresent(Bool.self, forKey: .upscalingHud) ?? false
     }
     // swiftlint:enable line_length
 }
@@ -378,6 +384,18 @@ public struct BottleSettings: Codable, Equatable {
     public var locale: Locales {
         get { return wineConfig.locale }
         set { wineConfig.locale = newValue }
+    }
+
+    /// 容器级实时超分辨率算法（nil 表示关闭超分）
+    public var upscalingAlgorithm: UpscalingAlgorithm? {
+        get { return wineConfig.upscalingAlgorithm }
+        set { wineConfig.upscalingAlgorithm = newValue }
+    }
+
+    /// 是否在游戏画面左上角显示超分辨率状态与 FPS HUD
+    public var upscalingHud: Bool {
+        get { return wineConfig.upscalingHud }
+        set { wineConfig.upscalingHud = newValue }
     }
 
     /// The pinned programs on this bottle

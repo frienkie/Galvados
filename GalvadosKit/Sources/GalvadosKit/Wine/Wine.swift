@@ -179,6 +179,9 @@ public class Wine {
         var serverGenerations: [String: UInt64] = [:]
         var activeProgramCounts: [String: Int] = [:]
         var activeBackends: [String: GraphicsBackend] = [:]
+        var activeRootPIDs: [String: pid_t] = [:]
+        var activeSessionRetinaModes: [String: Bool] = [:]
+        var dirtyRetinaBottles: Set<String> = []
         var preparedBackends: [String: PreparedBackendKey] = [:]
         var steeredDXVKTargets: Set<String> = []
         var registryOverlay: [RegistryOverlayKey: RegistryOverlayEntry] = [:]
@@ -333,6 +336,7 @@ public class Wine {
         }
         timings.mark("graphics")
 
+        let effectiveRetinaMode = await reconcileRetinaModeBeforeLaunch(for: bottle, environment: environment)
         ensurePersistentServer(for: bottle)
         timings.mark("wineserver")
         let sharedSaves = beginSharedSaveSession(for: bottle, environment: environment)
@@ -388,7 +392,21 @@ public class Wine {
                 case let .terminated(process):
                     status = process.terminationStatus
                 case let .started(process):
-                    WineAudioForwarder.shared.start(processID: process.processIdentifier)
+                    let pid = process.processIdentifier
+                    WineAudioForwarder.shared.start(processID: pid)
+                    let key = Self.bottleKey(for: bottle.url)
+                    Self.sessionState.withLock { state in
+                        state.activeRootPIDs[key] = pid
+                        state.activeSessionRetinaModes[key] = effectiveRetinaMode
+                    }
+                    if let algorithm = bottle.settings.upscalingAlgorithm, !effectiveRetinaMode {
+                        WineWindowUpscaler.shared.startSession(
+                            bottleURL: bottle.url,
+                            rootPID: pid,
+                            algorithm: algorithm,
+                            hudEnabled: bottle.settings.upscalingHud
+                        )
+                    }
                 }
             }
             return (status, syncFailed, syncDetail, errorLines.prefix(4).joined(separator: "\n"))
@@ -437,6 +455,80 @@ public class Wine {
             await restartServer(bottle: bottle)
             prewarmBottle(bottle)
         }
+    }
+
+    /// 判断运行中的游戏会话是否允许热启动或热切换超分辨率覆层
+    /// 原生 Retina 2x 会话已按物理像素渲染，禁止再叠加 1x→2x 超分覆层
+    static func shouldAllowLiveUpscalingStart(forActiveSessionRetinaMode activeRetina: Bool?) -> Bool {
+        activeRetina != true
+    }
+
+    /// 通知正在运行的游戏容器热切换或启停实时超分辨率覆层
+    public static func handleUpscalingAlgorithmChange(for bottle: Bottle) {
+        let key = bottleKey(for: bottle.url)
+        let (activePID, activeRetina) = sessionState.withLock { state -> (pid_t?, Bool?) in
+            guard (state.activeProgramCounts[key] ?? 0) > 0 else { return (nil, nil) }
+            return (state.activeRootPIDs[key], state.activeSessionRetinaModes[key])
+        }
+        guard let algorithm = bottle.settings.upscalingAlgorithm else {
+            WineWindowUpscaler.shared.stopSession(for: bottle.url)
+            return
+        }
+        guard shouldAllowLiveUpscalingStart(forActiveSessionRetinaMode: activeRetina) else {
+            Logger.wineKit.notice("Upscaling deferred until game restart because the active session is running in native Retina mode")
+            WineWindowUpscaler.shared.stopSession(for: bottle.url)
+            return
+        }
+        WineWindowUpscaler.shared.updateAlgorithm(
+            for: bottle.url,
+            algorithm: algorithm,
+            activeRootPID: activePID,
+            hudEnabled: bottle.settings.upscalingHud
+        )
+    }
+
+    /// 实时切换当前游戏容器左上角超分辨率 HUD 的显示状态
+    public static func handleUpscalingHudChange(for bottle: Bottle) {
+        WineWindowUpscaler.shared.setHudEnabled(
+            for: bottle.url,
+            enabled: bottle.settings.upscalingHud
+        )
+    }
+
+    /// 在拉起常驻 wineserver 与游戏进程前同步 RetinaMode 并按需重置旧 wineserver
+    private static func reconcileRetinaModeBeforeLaunch(
+        for bottle: Bottle,
+        environment: [String: String]
+    ) async -> Bool {
+        guard (environment["WINEPREFIX"] ?? bottle.url.path) == bottle.url.path else {
+            return false
+        }
+        let key = bottleKey(for: bottle.url)
+        let currentRetina = (try? await Wine.retinaMode(bottle: bottle)) ?? false
+        var effectiveRetina = currentRetina
+        if bottle.settings.upscalingAlgorithm != nil {
+            if currentRetina {
+                do {
+                    try await Wine.addRegistryKey(
+                        bottle: bottle,
+                        key: RegistryKey.macDriver.rawValue,
+                        name: "RetinaMode",
+                        data: "n",
+                        type: .string
+                    )
+                    _ = sessionState.withLock { $0.dirtyRetinaBottles.insert(key) }
+                } catch {
+                    Logger.wineKit.error("Failed to disable RetinaMode before upscaled launch: \(error.localizedDescription)")
+                }
+            }
+            effectiveRetina = false
+        }
+        let needsServerReset = sessionState.withLock { $0.dirtyRetinaBottles.contains(key) }
+        if needsServerReset {
+            Logger.wineKit.info("Resetting persistent wineserver to apply updated RetinaMode")
+            forceResetServerSynchronously(for: bottle)
+        }
+        return effectiveRetina
     }
 
     /// Pre-warms `wineserver -p<timeout>` and core Wine background services for a bottle
@@ -560,6 +652,7 @@ public class Wine {
             state.prewarmedSyncModes.removeValue(forKey: key)
             state.serverLastActivity.removeValue(forKey: key)
             state.preparedBackends.removeValue(forKey: key)
+            state.dirtyRetinaBottles.remove(key)
             state.serverGenerations[key, default: 0] &+= 1
         }
         guard FileManager.default.isExecutableFile(atPath: wineserverBinary.path(percentEncoded: false)) else {
@@ -661,20 +754,80 @@ public class Wine {
 
     static func endActiveProgram(for bottleURL: URL) {
         let key = bottleKey(for: bottleURL)
-        let totalRemaining = sessionState.withLock { state -> Int in
+        let (bottleEmpty, needsRetinaReset, totalRemaining) = sessionState.withLock { state -> (Bool, Bool, Int) in
             let next = max(0, (state.activeProgramCounts[key] ?? 0) - 1)
+            var resetNeeded = false
             if next == 0 {
                 state.activeProgramCounts.removeValue(forKey: key)
                 state.activeBackends.removeValue(forKey: key)
+                state.activeRootPIDs.removeValue(forKey: key)
+                state.activeSessionRetinaModes.removeValue(forKey: key)
+                resetNeeded = state.dirtyRetinaBottles.remove(key) != nil
             } else {
                 state.activeProgramCounts[key] = next
             }
             state.serverLastActivity[key] = .now
-            return state.activeProgramCounts.values.reduce(0, +)
+            return (next == 0, resetNeeded, state.activeProgramCounts.values.reduce(0, +))
+        }
+        if bottleEmpty {
+            WineWindowUpscaler.shared.stopSession(for: bottleURL)
+            if needsRetinaReset {
+                // 游戏运行期间修改过 RetinaMode，退出后异步清理旧 wineserver，防止残留旧桌面会话
+                Task.detached(priority: .utility) {
+                    resetServerSynchronously(forBottleURL: bottleURL)
+                }
+            }
         }
         if totalRemaining == 0 {
             WineAudioActivityTracker.shared.endAll()
             WineAudioForwarder.shared.stop()
+        }
+    }
+
+    private static func resetServerSynchronously(forBottleURL bottleURL: URL) {
+        serverLifecycleLock.lock()
+        defer { serverLifecycleLock.unlock() }
+        let key = bottleKey(for: bottleURL)
+        let hasActive = sessionState.withLock { state -> Bool in
+            if (state.activeProgramCounts[key] ?? 0) > 0 {
+                return true
+            }
+            state.prewarmedSyncModes.removeValue(forKey: key)
+            state.serverLastActivity.removeValue(forKey: key)
+            state.preparedBackends.removeValue(forKey: key)
+            state.dirtyRetinaBottles.remove(key)
+            state.serverGenerations[key, default: 0] &+= 1
+            return false
+        }
+        guard !hasActive,
+              FileManager.default.isExecutableFile(atPath: wineserverBinary.path(percentEncoded: false)) else {
+            return
+        }
+        let serverEnv: [String: String] = [
+            "WINEPREFIX": bottleURL.path,
+            "WINEDEBUG": "fixme-all",
+            "GST_DEBUG": "1",
+            "WINEFSYNC": "0"
+        ]
+        for flag in ["-k", "-w"] {
+            let proc = Process()
+            proc.executableURL = wineserverBinary
+            proc.arguments = [flag]
+            proc.environment = serverEnv
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                let deadline = Date().addingTimeInterval(1.5)
+                while proc.isRunning && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                if proc.isRunning {
+                    proc.terminate()
+                }
+            } catch {
+                Logger.wineKit.debug("wineserver \(flag) failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -805,8 +958,13 @@ public class Wine {
 
         await WineBottleProvisioning.ensureBottleProvisioned(bottle: bottle)
         try prepareGraphicsBackend(for: bottle, executableURL: url, preResolvedBackend: resolvedBackend)
+        let effectiveRetinaMode = await reconcileRetinaModeBeforeLaunch(for: bottle, environment: [:])
+        ensurePersistentServer(for: bottle)
         let sharedSaves = beginSharedSaveSession(for: bottle, environment: [:])
         defer { sharedSaves?.finish() }
+        sessionState.withLock { state in
+            state.activeSessionRetinaModes[bottleKey(for: bottle.url)] = effectiveRetinaMode
+        }
         return try await runWineCommand(
             ["cmd", "/c", url.path(percentEncoded: false)], bottle: bottle, executableURL: url,
             enhancedCompatibilityMode: compatibility.isEnabled,
@@ -835,12 +993,16 @@ public class Wine {
             state.prewarmingPaths.remove(key)
             state.activeProgramCounts.removeValue(forKey: key)
             state.activeBackends.removeValue(forKey: key)
+            state.activeRootPIDs.removeValue(forKey: key)
+            state.activeSessionRetinaModes.removeValue(forKey: key)
+            state.dirtyRetinaBottles.remove(key)
             state.preparedBackends.removeValue(forKey: key)
             state.steeredDXVKTargets = state.steeredDXVKTargets.filter { !$0.hasPrefix(steeredPrefix) }
             state.serverGenerations[key, default: 0] &+= 1
             return state.activeProgramCounts.values.reduce(0, +)
         }
         clearRegistryOverlay(bottleURL: bottle.url)
+        WineWindowUpscaler.shared.stopSession(for: bottle.url)
         // 仅当全局已无任何容器处于活跃状态时才关闭音频延迟抑制与音频转发
         if remainingActiveCount == 0 {
             WineAudioActivityTracker.shared.endAll()
@@ -852,6 +1014,14 @@ public class Wine {
             } catch {
                 Logger.wineKit.error("Failed to kill bottle: \(error)")
             }
+            // 若全局已无活跃游戏，顺带回收已脱离 wineserver 的孤儿运行时进程（如 winedevice.exe）
+            let noActiveGames = sessionState.withLock { $0.activeProgramCounts.values.reduce(0, +) == 0 }
+            if noActiveGames {
+                await terminateRuntimeProcessesImpl(
+                    under: WhiskyWineInstaller.libraryFolder,
+                    graceDelay: .milliseconds(200)
+                )
+            }
         }
     }
 
@@ -862,6 +1032,9 @@ public class Wine {
             state.serverLastActivity.removeAll()
             state.activeProgramCounts.removeAll()
             state.activeBackends.removeAll()
+            state.activeRootPIDs.removeAll()
+            state.activeSessionRetinaModes.removeAll()
+            state.dirtyRetinaBottles.removeAll()
             state.preparedBackends.removeAll()
             state.steeredDXVKTargets.removeAll()
             state.registryOverlay.removeAll()
@@ -869,11 +1042,12 @@ public class Wine {
                 state.serverGenerations[key, default: 0] &+= 1
             }
         }
+        WineWindowUpscaler.shared.stopAll()
         WineAudioActivityTracker.shared.endAll()
         WineAudioForwarder.shared.stop()
     }
 
-    private static func runtimePrefixes(under libraryFolder: URL) -> [String] {
+    static func runtimePrefixes(under libraryFolder: URL) -> [String] {
         let wineRoot = libraryFolder.appending(path: "Wine", directoryHint: .isDirectory)
         func ensureTrailingSlash(_ path: String) -> String {
             path.hasSuffix("/") ? path : path + "/"
@@ -887,7 +1061,7 @@ public class Wine {
         matchesRuntimePrefixes(processPath, prefixes: runtimePrefixes(under: libraryFolder))
     }
 
-    private static func matchesRuntimePrefixes(_ processPath: String, prefixes: [String]) -> Bool {
+    static func matchesRuntimePrefixes(_ processPath: String, prefixes: [String]) -> Bool {
         guard !processPath.isEmpty else { return false }
         let processURL = URL(filePath: processPath)
         let normalizedProcess = processURL.standardizedFileURL.path(percentEncoded: false)
@@ -958,6 +1132,18 @@ public class Wine {
             timeout: sigtermTimeout
         )
         sendSigKillToRemainingRuntimeProcesses(targets: survivors, prefixes: prefixes)
+
+        // 补扫最多 2 轮，清理晚退出或刚由守护服务派生的孤儿 Wine 进程
+        for _ in 0..<2 {
+            let leftovers = matchingRuntimePIDs(prefixes: prefixes)
+            guard !leftovers.isEmpty else { return }
+            sendSigKillToRemainingRuntimeProcesses(targets: leftovers, prefixes: prefixes)
+            _ = waitUntilRuntimeProcessesExitSynchronously(
+                targets: leftovers,
+                prefixes: prefixes,
+                timeout: 0.15
+            )
+        }
     }
 
     /// 清理当前 Galvados 运行时目录下拉起的所有进程（包含脱离 wineserver 的孤儿 winedevice.exe / 游戏进程）
@@ -997,6 +1183,18 @@ public class Wine {
             timeout: graceDelay
         )
         sendSigKillToRemainingRuntimeProcesses(targets: survivors, prefixes: prefixes)
+
+        // 补扫最多 2 轮，清理晚退出或刚由守护服务派生的孤儿 Wine 进程
+        for _ in 0..<2 {
+            let leftovers = matchingRuntimePIDs(prefixes: prefixes)
+            guard !leftovers.isEmpty else { return }
+            sendSigKillToRemainingRuntimeProcesses(targets: leftovers, prefixes: prefixes)
+            _ = await waitUntilRuntimeProcessesExit(
+                targets: leftovers,
+                prefixes: prefixes,
+                timeout: .milliseconds(150)
+            )
+        }
     }
 
     private static func remainingRuntimePIDs(in targets: [pid_t], prefixes: [String]) -> [pid_t] {
@@ -1047,20 +1245,23 @@ public class Wine {
         }
     }
 
-    private static func matchingRuntimePIDs(prefixes: [String]) -> [pid_t] {
-        let initialBytes = proc_listallpids(nil, 0)
-        guard initialBytes > 0 else { return [] }
-        let capacity = Int(initialBytes) / MemoryLayout<pid_t>.stride + 64
+    /// 枚举当前系统全部活跃 PID（注意 proc_listallpids 返回值为 PID 数量，而非字节数）
+    static func listAllProcessIDs() -> [pid_t] {
+        let estimatedCount = proc_listallpids(nil, 0)
+        guard estimatedCount > 0 else { return [] }
+        let capacity = Int(estimatedCount) + 128
         var pids = [pid_t](repeating: 0, count: capacity)
-        let actualBytes = pids.withUnsafeMutableBufferPointer { buffer in
+        let actualCount = pids.withUnsafeMutableBufferPointer { buffer in
             proc_listallpids(buffer.baseAddress, Int32(buffer.count * MemoryLayout<pid_t>.stride))
         }
-        guard actualBytes > 0 else { return [] }
-        let count = Int(actualBytes) / MemoryLayout<pid_t>.stride
-        let selfPID = getpid()
+        guard actualCount > 0 else { return [] }
+        return Array(pids.prefix(min(Int(actualCount), pids.count)))
+    }
 
+    private static func matchingRuntimePIDs(prefixes: [String]) -> [pid_t] {
+        let selfPID = getpid()
         var matched: [pid_t] = []
-        for pid in pids.prefix(count) where pid > 0 && pid != selfPID {
+        for pid in listAllProcessIDs() where pid > 0 && pid != selfPID {
             if let path = processExecutablePath(pid: pid),
                matchesRuntimePrefixes(path, prefixes: prefixes) {
                 matched.append(pid)
@@ -1069,7 +1270,7 @@ public class Wine {
         return matched
     }
 
-    private static func processExecutablePath(pid: pid_t) -> String? {
+    static func processExecutablePath(pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: 4096)
         let length = buffer.withUnsafeMutableBufferPointer { ptr in
             proc_pidpath(pid, ptr.baseAddress, UInt32(ptr.count))
@@ -1086,6 +1287,7 @@ public class Wine {
             state.prewarmedSyncModes.removeValue(forKey: key)
             state.serverLastActivity.removeValue(forKey: key)
             state.preparedBackends.removeValue(forKey: key)
+            state.dirtyRetinaBottles.remove(key)
             state.steeredDXVKTargets = state.steeredDXVKTargets.filter { !$0.hasPrefix(steeredPrefix) }
             state.serverGenerations[key, default: 0] &+= 1
         }
@@ -1964,8 +2166,16 @@ extension Wine {
         )
     }
 
+    /// 按 Wine winemac.drv 规则解析 RetinaMode 注册表字符串（兼容 y/Y/yes/t/true/1）
+    static func parseRetinaModeRegistryValue(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let first = trimmed.first?.lowercased() else {
+            return false
+        }
+        return first == "y" || first == "t" || first == "1"
+    }
+
     public static func retinaMode(bottle: Bottle) async throws -> Bool {
-        let values: Set<String> = ["y", "n"]
         let hiveURL = bottle.url.appending(path: "user.reg")
         let output: String?
         if FileManager.default.fileExists(atPath: hiveURL.path(percentEncoded: false)) {
@@ -1982,10 +2192,7 @@ extension Wine {
                 bottle: bottle, key: RegistryKey.macDriver.rawValue, name: "RetinaMode", type: .string
             )
         }
-        guard let output, values.contains(output) else {
-            return false
-        }
-        return output == "y"
+        return parseRetinaModeRegistryValue(output)
     }
 
     public static func changeRetinaMode(bottle: Bottle, retinaMode: Bool) async throws {
@@ -1993,6 +2200,16 @@ extension Wine {
             bottle: bottle, key: RegistryKey.macDriver.rawValue, name: "RetinaMode", data: retinaMode ? "y" : "n",
             type: .string
         )
+        let key = bottleKey(for: bottle.url)
+        let hasActive = sessionState.withLock { state -> Bool in
+            state.dirtyRetinaBottles.insert(key)
+            return (state.activeProgramCounts[key] ?? 0) > 0
+        }
+        // 容器空闲时立即重启常驻 wineserver 并重新预热，确保下次启动读取最新 RetinaMode
+        if !hasActive {
+            await restartServer(bottle: bottle)
+            prewarmBottle(bottle)
+        }
     }
 
     public static func dpiResolution(bottle: Bottle) async throws -> Int? {

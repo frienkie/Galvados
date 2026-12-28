@@ -34,14 +34,18 @@ struct ConfigView: View {
 
     @ObservedObject var bottle: Bottle
     @State private var buildVersion: Int = 0
-    @State private var retinaMode: Bool = false
-    @State private var lastSavedRetinaMode: Bool = false
+    @State private var displayScalingMode: DisplayScalingMode = .standard
+    @State private var lastSavedDisplayScalingMode: DisplayScalingMode = .standard
+    @State private var selectedUpscalingAlgorithm: UpscalingAlgorithm = .metalFXSpatial
+    @State private var lastSavedRetinaRegistry: Bool = false
+    @State private var screenCaptureGranted: Bool = ScreenCapturePermission.isGranted
+    @State private var isRequestingScreenCapture: Bool = false
     @State private var dpiConfig: Int = 96
     @State private var lastSavedDpiConfig: Int = 96
     @State private var lastSavedWinVersion: WinVersion?
     @State private var winVersionLoadingState: LoadingState = .loading
     @State private var buildVersionLoadingState: LoadingState = .loading
-    @State private var retinaModeLoadingState: LoadingState = .loading
+    @State private var displayScalingLoadingState: LoadingState = .loading
     @State private var dpiConfigLoadingState: LoadingState = .loading
     @State private var dpiSheetPresented: Bool = false
     @State private var showWinetricksSheet: Bool = false
@@ -87,23 +91,94 @@ struct ConfigView: View {
                             }
                         }
                 }
-                SettingItemView(title: "config.retinaMode", loadingState: retinaModeLoadingState) {
-                    Toggle("config.retinaMode", isOn: $retinaMode)
-                        .onChange(of: retinaMode) { _, newValue in
-                            guard retinaModeLoadingState == .success,
-                                  newValue != lastSavedRetinaMode else { return }
-                            lastSavedRetinaMode = newValue
-                            Task(priority: .userInitiated) {
-                                retinaModeLoadingState = .modifying
-                                do {
-                                    try await Wine.changeRetinaMode(bottle: bottle, retinaMode: newValue)
-                                    retinaModeLoadingState = .success
-                                } catch {
-                                    print("Failed to change retina mode: \(error)")
-                                    retinaModeLoadingState = .failed
-                                }
+                SettingItemView(title: "config.displayScaling", loadingState: displayScalingLoadingState) {
+                    Picker("config.displayScaling", selection: $displayScalingMode) {
+                        Text("config.displayScaling.standard").tag(DisplayScalingMode.standard)
+                        Text("config.displayScaling.nativeRetina").tag(DisplayScalingMode.nativeRetina)
+                        Text("config.displayScaling.superResolution").tag(DisplayScalingMode.superResolution)
+                    }
+                    .onChange(of: displayScalingMode) { _, newValue in
+                        guard displayScalingLoadingState == .success,
+                              newValue != lastSavedDisplayScalingMode else { return }
+                        let previousMode = lastSavedDisplayScalingMode
+                        let previousAlgorithm = bottle.settings.upscalingAlgorithm
+                        let targetAlgorithm = (newValue == .superResolution) ? selectedUpscalingAlgorithm : nil
+                        let desiredRetina = newValue.requiresRetinaRegistry
+                        lastSavedDisplayScalingMode = newValue
+                        screenCaptureGranted = ScreenCapturePermission.isGranted
+
+                        guard desiredRetina != lastSavedRetinaRegistry else {
+                            bottle.settings.upscalingAlgorithm = targetAlgorithm
+                            Wine.handleUpscalingAlgorithmChange(for: bottle)
+                            return
+                        }
+
+                        // 从超分辨率切走时立即关闭覆层；切入超分辨率时先确保关闭 RetinaMode 注册表并重置 wineserver
+                        if newValue != .superResolution {
+                            bottle.settings.upscalingAlgorithm = nil
+                            Wine.handleUpscalingAlgorithmChange(for: bottle)
+                        }
+
+                        Task(priority: .userInitiated) {
+                            displayScalingLoadingState = .modifying
+                            do {
+                                try await Wine.changeRetinaMode(bottle: bottle, retinaMode: desiredRetina)
+                                lastSavedRetinaRegistry = desiredRetina
+                                bottle.settings.upscalingAlgorithm = targetAlgorithm
+                                Wine.handleUpscalingAlgorithmChange(for: bottle)
+                                displayScalingLoadingState = .success
+                            } catch {
+                                print("Failed to change display scaling mode: \(error)")
+                                // 注册表更新失败时回滚界面与持久化状态，防止 Retina 与超分状态撕裂
+                                lastSavedDisplayScalingMode = previousMode
+                                displayScalingMode = previousMode
+                                bottle.settings.upscalingAlgorithm = previousAlgorithm
+                                Wine.handleUpscalingAlgorithmChange(for: bottle)
+                                displayScalingLoadingState = .failed
                             }
                         }
+                    }
+                }
+                if displayScalingMode == .superResolution {
+                    Picker("config.upscalingAlgorithm", selection: $selectedUpscalingAlgorithm) {
+                        Text("config.upscalingAlgorithm.metalFXSpatial").tag(UpscalingAlgorithm.metalFXSpatial)
+                        Text("config.upscalingAlgorithm.anime4K").tag(UpscalingAlgorithm.anime4K)
+                        Text("config.upscalingAlgorithm.acnet").tag(UpscalingAlgorithm.acnet)
+                    }
+                    .onChange(of: selectedUpscalingAlgorithm) { _, newValue in
+                        guard displayScalingLoadingState == .success,
+                              displayScalingMode == .superResolution,
+                              bottle.settings.upscalingAlgorithm != newValue else { return }
+                        bottle.settings.upscalingAlgorithm = newValue
+                        Wine.handleUpscalingAlgorithmChange(for: bottle)
+                    }
+                    Toggle("config.upscalingHud", isOn: $bottle.settings.upscalingHud)
+                        .onChange(of: bottle.settings.upscalingHud) { _, _ in
+                            Wine.handleUpscalingHudChange(for: bottle)
+                        }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("config.displayScaling.upscaling.info")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !screenCaptureGranted {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .symbolRenderingMode(.multicolor)
+                                    .font(.subheadline)
+                                Text("config.displayScaling.permission.warning")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                Button("config.displayScaling.permission.grant") {
+                                    requestScreenCapturePermission()
+                                }
+                                .controlSize(.small)
+                                .disabled(isRequestingScreenCapture)
+                            }
+                        }
+                    }
                 }
                 Picker("config.enhancedSync", selection: $bottle.settings.enhancedSync) {
                     Text("config.enhancedSync.none").tag(EnhancedSync.none)
@@ -117,7 +192,7 @@ struct ConfigView: View {
                     .sheet(isPresented: $dpiSheetPresented) {
                         DPIConfigSheetView(
                             dpiConfig: $dpiConfig,
-                            isRetinaMode: $retinaMode,
+                            isRetinaMode: displayScalingMode == .nativeRetina,
                             presented: $dpiSheetPresented
                         )
                     }
@@ -256,15 +331,24 @@ struct ConfigView: View {
 
             loadBuildName()
 
+            screenCaptureGranted = ScreenCapturePermission.isGranted
             Task(priority: .userInitiated) {
                 do {
                     let loadedRetina = try await Wine.retinaMode(bottle: bottle)
-                    lastSavedRetinaMode = loadedRetina
-                    retinaMode = loadedRetina
-                    retinaModeLoadingState = .success
+                    if let savedAlgorithm = bottle.settings.upscalingAlgorithm {
+                        selectedUpscalingAlgorithm = savedAlgorithm
+                    }
+                    let resolvedMode = DisplayScalingMode.resolve(
+                        retinaMode: loadedRetina,
+                        upscalingAlgorithm: bottle.settings.upscalingAlgorithm
+                    )
+                    lastSavedRetinaRegistry = loadedRetina
+                    lastSavedDisplayScalingMode = resolvedMode
+                    displayScalingMode = resolvedMode
+                    displayScalingLoadingState = .success
                 } catch {
                     print(error)
-                    retinaModeLoadingState = .failed
+                    displayScalingLoadingState = .failed
                 }
             }
             Task(priority: .userInitiated) {
@@ -282,6 +366,12 @@ struct ConfigView: View {
                     dpiConfigLoadingState = .success
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            screenCaptureGranted = ScreenCapturePermission.isGranted
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .screenCapturePermissionDidUpdate)) { _ in
+            screenCaptureGranted = ScreenCapturePermission.isGranted
         }
         .onChange(of: bottle.settings.windowsVersion) { _, newValue in
             if winVersionLoadingState == .success, newValue != lastSavedWinVersion {
@@ -324,6 +414,58 @@ struct ConfigView: View {
         }
     }
 
+    @MainActor
+    private func requestScreenCapturePermission() {
+        if ScreenCapturePermission.isGranted {
+            screenCaptureGranted = true
+            return
+        }
+        // 已有未关闭的系统授权弹窗时直接提到前台，避免向 tccd 串行队列重复追加弹窗
+        if ScreenCapturePermission.activateVisibleSystemPromptIfPresent() {
+            return
+        }
+        // 同一进程内最多调用一次 CGRequestScreenCaptureAccess；若已请求过仍未授权，直接弹出引导框
+        if ScreenCapturePermission.hasRequestedInCurrentProcess {
+            showManualPermissionAlert()
+            return
+        }
+        let beforeWindowIDs = ScreenCapturePermission.visibleExternalWindowIDs()
+        let granted = ScreenCapturePermission.request()
+        if granted || ScreenCapturePermission.isGranted {
+            screenCaptureGranted = true
+            return
+        }
+        guard !isRequestingScreenCapture else { return }
+        isRequestingScreenCapture = true
+        Task { @MainActor in
+            defer { isRequestingScreenCapture = false }
+            // 给 macOS 原生录屏授权弹窗留出弹出时间；若用户此前已拒绝，系统会静默忽略不弹窗
+            try? await Task.sleep(for: .milliseconds(350))
+            if ScreenCapturePermission.isGranted {
+                screenCaptureGranted = true
+                return
+            }
+            // 若系统原生弹窗已弹出（夺走焦点、匹配系统授权进程或新增外部高层浮窗），直接交由原生弹窗处理
+            if !NSApp.isActive || ScreenCapturePermission.hasVisibleSystemPrompt(excludingWindowIDs: beforeWindowIDs) {
+                return
+            }
+            showManualPermissionAlert()
+        }
+    }
+
+    @MainActor
+    private func showManualPermissionAlert() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = String(localized: "config.displayScaling.permission.alert.title")
+        alert.informativeText = String(localized: "config.displayScaling.permission.alert.message")
+        alert.addButton(withTitle: String(localized: "config.displayScaling.permission.alert.openSettings"))
+        alert.addButton(withTitle: String(localized: "create.cancel"))
+        if alert.runModal() == .alertFirstButtonReturn {
+            ScreenCapturePermission.openSystemSettings()
+        }
+    }
+
     func loadBuildName() {
         Task(priority: .userInitiated) {
             do {
@@ -344,14 +486,14 @@ struct ConfigView: View {
 
 struct DPIConfigSheetView: View {
     @Binding var dpiConfig: Int
-    @Binding var isRetinaMode: Bool
+    let isRetinaMode: Bool
     @Binding var presented: Bool
     @State var stagedChanges: Float
     @FocusState var textFocused: Bool
 
-    init(dpiConfig: Binding<Int>, isRetinaMode: Binding<Bool>, presented: Binding<Bool>) {
+    init(dpiConfig: Binding<Int>, isRetinaMode: Bool, presented: Binding<Bool>) {
         self._dpiConfig = dpiConfig
-        self._isRetinaMode = isRetinaMode
+        self.isRetinaMode = isRetinaMode
         self._presented = presented
         self.stagedChanges = Float(dpiConfig.wrappedValue)
     }

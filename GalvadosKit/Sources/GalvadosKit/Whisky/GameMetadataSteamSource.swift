@@ -165,24 +165,33 @@ enum GameMetadataSteamSource {
     static func search(
         query: String,
         language: PreferredMetadataLanguage,
-        limit: Int = 5
+        limit: Int = 5,
+        fetchDetails: Bool = false
     ) async -> [GameMetadataCandidate] {
-        // Steam storesearch 对简繁中文共享同一套索引，仅尝试首选中文语种与英文即可避免无效空重试
-        let searchLanguages = language.isChinese
-            ? [language == .zhHant ? "tchinese" : "schinese", "english"]
-            : language.steamLanguageFallbackCodes
-        var items: [SteamSearchItem] = []
-        for langCode in searchLanguages {
-            items = await searchRaw(query: query, steamLang: langCode)
-            if !items.isEmpty { break }
-        }
+        // 单次 storesearch 检索；Steam 对 CJK 查询在英文索引下同样返回空结果，不再串行重试
+        let items = await searchRaw(query: query, steamLang: language.steamLanguageCode)
         let topItems = Array(items.prefix(limit))
         guard !topItems.isEmpty else { return [] }
 
-        let detailIndices = min(2, topItems.count)
+        guard fetchDetails else {
+            return topItems.map { item in
+                let meta = GameMetadata(
+                    originalName: item.name,
+                    localizedName: item.name,
+                    coverURL: item.tinyImage,
+                    source: .steam,
+                    externalId: String(item.id)
+                )
+                return GameMetadataCandidate(
+                    id: "steam:\(item.id)",
+                    displayName: item.name,
+                    metadata: meta
+                )
+            }
+        }
+
         let detailed = await withTaskGroup(of: (Int, GameMetadataCandidate?).self) { group in
-            for idx in 0..<detailIndices {
-                let item = topItems[idx]
+            for (idx, item) in topItems.enumerated() {
                 group.addTask {
                     let full = await fetchByAppId(String(item.id), language: language)
                     return (idx, full)
@@ -195,72 +204,71 @@ enum GameMetadataSteamSource {
             return map
         }
 
-        var results: [GameMetadataCandidate] = []
-        for (idx, item) in topItems.enumerated() {
-            if let full = detailed[idx] {
-                results.append(full)
-            } else {
-                let meta = GameMetadata(
-                    originalName: item.name,
-                    localizedName: item.name,
-                    coverURL: item.tinyImage,
-                    source: .steam,
-                    externalId: String(item.id)
-                )
-                results.append(GameMetadataCandidate(id: "steam:\(item.id)", displayName: item.name, metadata: meta))
-            }
+        return topItems.enumerated().map { idx, item in
+            if let full = detailed[idx] { return full }
+            let meta = GameMetadata(
+                originalName: item.name,
+                localizedName: item.name,
+                coverURL: item.tinyImage,
+                source: .steam,
+                externalId: String(item.id)
+            )
+            return GameMetadataCandidate(
+                id: "steam:\(item.id)",
+                displayName: item.name,
+                metadata: meta
+            )
         }
-        return results
     }
 
     static func fetchByAppId(
         _ appId: String,
         language: PreferredMetadataLanguage
     ) async -> GameMetadataCandidate? {
+        let primaryLang = language.steamLanguageCode
+        async let primaryTask = fetchAppDetails(appId: appId, steamLang: primaryLang)
+        async let englishTask: SteamAppData? = primaryLang != "english"
+            ? fetchAppDetails(appId: appId, steamLang: "english")
+            : nil
+        async let coverTask = resolveBestCoverURL(appId: appId)
+
+        let (primaryFetched, fetchedEnglish, portraitCover) = await (primaryTask, englishTask, coverTask)
+        let englishData = primaryLang == "english" ? primaryFetched : fetchedEnglish
+
         var primaryData: SteamAppData?
         var matchedLang: String?
-        var fallbackData: SteamAppData?
-        var fallbackLang: String?
-        var cachedEnglish: SteamAppData?
-
-        for langCode in language.steamLanguageFallbackCodes {
-            guard let fetched = await fetchAppDetails(appId: appId, steamLang: langCode) else { continue }
-            if langCode == "english" {
-                cachedEnglish = fetched
-            }
-            if fallbackData == nil {
-                fallbackData = fetched
-                fallbackLang = langCode
-            }
-            if let desc = fetched.shortDescription.trimmedNonEmpty {
-                let targetLang = PreferredMetadataLanguage.from(steamLanguageCode: langCode)
-                let matchesTarget = langCode == "english"
-                    || GameMetadataExtractor.matchesPreferredLanguage(
-                        desc,
-                        language: targetLang,
-                        allowChineseVariantFallback: false
-                    )
-                if matchesTarget {
-                    primaryData = fetched
-                    matchedLang = langCode
-                    break
-                }
+        if let primaryFetched, matchesSteamDescription(primaryFetched, steamLang: primaryLang) {
+            primaryData = primaryFetched
+            matchedLang = primaryLang
+        } else if language.isChinese {
+            let altLang = language == .zhHans ? "tchinese" : "schinese"
+            let altFetched = await fetchAppDetails(appId: appId, steamLang: altLang)
+            if let altFetched, matchesSteamDescription(altFetched, steamLang: altLang) {
+                primaryData = altFetched
+                matchedLang = altLang
+            } else if let primaryFetched,
+                      matchesSteamDescription(
+                          primaryFetched,
+                          steamLang: primaryLang,
+                          allowChineseVariantFallback: true
+                      ) {
+                primaryData = primaryFetched
+                matchedLang = primaryLang
+            } else if let altFetched,
+                      matchesSteamDescription(
+                          altFetched,
+                          steamLang: altLang,
+                          allowChineseVariantFallback: true
+                      ) {
+                primaryData = altFetched
+                matchedLang = altLang
             }
         }
 
         if primaryData == nil {
-            primaryData = fallbackData
-            matchedLang = fallbackLang
+            primaryData = englishData ?? primaryFetched
+            matchedLang = "english"
         }
-
-        let headerFallback = primaryData?.headerImage
-        let shouldFetchEnglish = matchedLang != "english" && cachedEnglish == nil
-        async let englishTask: SteamAppData? = shouldFetchEnglish
-            ? fetchAppDetails(appId: appId, steamLang: "english")
-            : nil
-        async let coverTask: String? = resolveBestCoverURL(appId: appId, headerFallback: headerFallback)
-        let (fetchedEnglish, resolvedCover) = await (englishTask, coverTask)
-        let englishData = cachedEnglish ?? fetchedEnglish
 
         guard let chosen = primaryData ?? englishData else { return nil }
         let displayTitle = chosen.name.trimmedNonEmpty ?? englishData?.name.trimmedNonEmpty ?? appId
@@ -270,7 +278,7 @@ enum GameMetadataSteamSource {
         let score = (chosen.metacritic?.score ?? englishData?.metacritic?.score).map { Double($0) / 10.0 }
         let tags = (chosen.genres ?? englishData?.genres ?? []).compactMap(\.description)
         let developers = (chosen.developers ?? englishData?.developers ?? []).filter { !$0.isEmpty }
-        let cover = resolvedCover ?? englishData?.headerImage
+        let cover = portraitCover ?? chosen.headerImage ?? englishData?.headerImage
 
         let metadata = GameMetadata(
             originalName: englishData?.name.trimmedNonEmpty ?? displayTitle,
@@ -294,6 +302,21 @@ enum GameMetadataSteamSource {
         )
     }
 
+    private static func matchesSteamDescription(
+        _ data: SteamAppData,
+        steamLang: String,
+        allowChineseVariantFallback: Bool = false
+    ) -> Bool {
+        guard let desc = data.shortDescription.trimmedNonEmpty else { return false }
+        if steamLang == "english" { return true }
+        let targetLang = PreferredMetadataLanguage.from(steamLanguageCode: steamLang)
+        return GameMetadataExtractor.matchesPreferredLanguage(
+            desc,
+            language: targetLang,
+            allowChineseVariantFallback: allowChineseVariantFallback
+        )
+    }
+
     private static func searchRaw(query: String, steamLang: String) async -> [SteamSearchItem] {
         var components = URLComponents(string: "https://store.steampowered.com/api/storesearch/")
         components?.queryItems = [
@@ -301,7 +324,8 @@ enum GameMetadataSteamSource {
             URLQueryItem(name: "l", value: steamLang),
             URLQueryItem(name: "cc", value: "US")
         ]
-        guard let url = components?.url, let data = await getData(url: url),
+        guard let url = components?.url,
+              let data = await getData(url: url, timeoutInterval: GameMetadataSources.searchTimeout),
               let resp = try? JSONDecoder().decode(SteamSearchResponse.self, from: data) else {
             return []
         }
@@ -314,7 +338,8 @@ enum GameMetadataSteamSource {
             URLQueryItem(name: "appids", value: appId),
             URLQueryItem(name: "l", value: steamLang)
         ]
-        guard let url = components?.url, let data = await getData(url: url),
+        guard let url = components?.url,
+              let data = await getData(url: url, timeoutInterval: GameMetadataSources.detailTimeout),
               let map = try? JSONDecoder().decode([String: SteamAppDetailsEntry].self, from: data),
               let entry = map[appId], entry.success else {
             return nil
@@ -322,24 +347,25 @@ enum GameMetadataSteamSource {
         return entry.data
     }
 
-    private static func resolveBestCoverURL(appId: String, headerFallback: String?) async -> String? {
+    private static func resolveBestCoverURL(appId: String) async -> String? {
+        // 直接请求最终域名，避免 shared.cloudflare.steamstatic.com 产生额外 301 跳转
         let portraitURLString =
-            "https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/\(appId)/library_600x900_2x.jpg"
+            "https://shared.steamstatic.com/store_item_assets/steam/apps/\(appId)/library_600x900_2x.jpg"
         if let portraitURL = URL(string: portraitURLString) {
             var request = URLRequest(url: portraitURL)
             request.httpMethod = "HEAD"
-            request.timeoutInterval = 4
-            if let (_, response) = try? await URLSession.shared.data(for: request),
+            request.timeoutInterval = 3
+            if let (_, response) = try? await GameMetadataSources.metadataSession.data(for: request),
                let httpResponse = response as? HTTPURLResponse,
                (200..<300).contains(httpResponse.statusCode) {
                 return portraitURLString
             }
         }
-        return headerFallback
+        return nil
     }
 
-    private static func getData(url: URL) async -> Data? {
-        await GameMetadataSources.getRequest(url: url, timeoutInterval: 10)
+    private static func getData(url: URL, timeoutInterval: TimeInterval) async -> Data? {
+        await GameMetadataSources.getRequest(url: url, timeoutInterval: timeoutInterval)
     }
 }
 

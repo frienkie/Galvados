@@ -4149,6 +4149,286 @@
         }
       }
     },
+    "config.displayScaling" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Display Mode"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表示モード"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示模式"
+          }
+        }
+      }
+    },
+    "config.displayScaling.nativeRetina" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Native Retina"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネイティブ Retina"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生 Retina"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生 Retina"
+          }
+        }
+      }
+    },
+    "config.displayScaling.permission.alert.message" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS remembers a previous denial and will not show the system prompt again. Open System Settings to enable Screen & System Audio Recording for Galvados manually."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前に拒否されたため、macOS の権限ダイアログが再表示されません。システム設定を開き、「画面収録とシステムオーディオ録音」で Galvados を手動でオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统已记住先前的拒绝决定，不会再次弹出系统授权框。请前往「系统设置 › 隐私与安全性 › 录屏与系统录音」手动开启 Galvados 的开关。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系統已記住先前的拒絕決定，不會再次彈出系統授權框。請前往「系統設定 › 隱私權與安全性 › 螢幕錄製與系統音訊錄製」手動開啟 Galvados 的開關。"
+          }
+        }
+      }
+    },
+    "config.displayScaling.permission.alert.openSettings" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open System Settings"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システム設定を開く"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开系统设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開系統設定"
+          }
+        }
+      }
+    },
+    "config.displayScaling.permission.alert.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen Recording Permission Required"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面収録の権限が必要です"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要屏幕录制权限"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要螢幕錄製權限"
+          }
+        }
+      }
+    },
+    "config.displayScaling.permission.grant" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grant Permission"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "権限を許可"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授予权限"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授予權限"
+          }
+        }
+      }
+    },
+    "config.displayScaling.permission.warning" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen & System Audio Recording permission is required. If already enabled, toggle it off and on or restart Galvados."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「画面収録とシステムオーディオ録音」権限が必要です。すでにオンの場合は一度オフにして再度オンにするか、アプリを再起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要「录屏与系统录音」权限；若开关已开启但仍提示，请重新开关一次或重启 Galvados。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要「螢幕錄製與系統音訊錄製」權限；若開關已開啟但仍提示，請重新開關一次或重啟 Galvados。"
+          }
+        }
+      }
+    },
+    "config.displayScaling.standard" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standard"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "標準"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标准"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "標準"
+          }
+        }
+      }
+    },
+    "config.displayScaling.superResolution" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Super Resolution"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超解像"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超分辨率"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超解析度"
+          }
+        }
+      }
+    },
+    "config.displayScaling.upscaling.info" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renders games at 1x and upscales in real time to native Retina resolution across all graphics backends."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲームを 1x で描画し、すべてのグラフィックスバックエンドでネイティブ Retina 解像度へリアルタイム超解像します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持游戏 1x 渲染并实时超分至原生 Retina 分辨率，支持全部图形后端。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持遊戲 1x 渲染並即時超分至原生 Retina 解析度，支援全部圖形後端。"
+          }
+        }
+      }
+    },
     "config.dpi" : {
       "localizations" : {
         "ar" : {
@@ -7034,6 +7314,7 @@
       }
     },
     "config.retinaMode" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -7595,6 +7876,146 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wine"
+          }
+        }
+      }
+    },
+    "config.upscalingAlgorithm" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Upscaling Algorithm"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超解像アルゴリズム"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超分辨率算法"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超解析度演算法"
+          }
+        }
+      }
+    },
+    "config.upscalingAlgorithm.acnet" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ACNet (CNN 2x · Smooth Denoise)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ACNet（CNN 2×・ノイズ低減）"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ACNet（CNN 2× · 降噪平滑）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ACNet（CNN 2× · 降噪平滑）"
+          }
+        }
+      }
+    },
+    "config.upscalingAlgorithm.anime4K" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anime4K (CNN 2x · Sharp Lines)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anime4K（CNN 2×・シャープな輪郭）"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anime4K（CNN 2× · 线条锐利）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anime4K（CNN 2× · 線條銳利）"
+          }
+        }
+      }
+    },
+    "config.upscalingAlgorithm.metalFXSpatial" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MetalFX Spatial (Apple Native · Lightweight)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MetalFX Spatial（Apple ネイティブ・軽量汎用）"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MetalFX Spatial（Apple 原生 · 通用轻量）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MetalFX Spatial（Apple 原生 · 通用輕量）"
+          }
+        }
+      }
+    },
+    "config.upscalingHud" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Upscaling HUD"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超解像 HUD を表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示超分辨率 HUD"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示超解析度 HUD"
           }
         }
       }
@@ -14633,6 +15054,122 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自動偵測最佳後端：%@"
+          }
+        }
+      }
+    },
+    "program.launchFailed.message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wine exited with status %1$@.\\n%2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wine はステータス %1$@ で終了しました。\\n%2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wine 已以状态码 %1$@ 退出。\\n%2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wine 已以狀態碼 %1$@ 結束。\\n%2$@"
+          }
+        }
+      }
+    },
+    "program.launchFailed.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Game Launch Failed"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲームの起動に失敗しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "游戏启动失败"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "遊戲啟動失敗"
+          }
+        }
+      }
+    },
+    "program.localeDetectionFailed.message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The game locale could not be selected automatically. Please choose it manually in the program settings."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲームの地域を自動的に選択できません。プログラム設定で手動で選択してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法自动选择程序区域，请手动选择。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法自動選擇程式區域，請手動選擇。"
+          }
+        }
+      }
+    },
+    "program.localeDetectionFailed.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cannot Detect Game Locale"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲームの地域を検出できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法检测游戏区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法偵測遊戲區域"
           }
         }
       }
@@ -23621,42 +24158,6 @@
             "value" : "執行Winetricks指令"
           }
         }
-      }
-    },
-    "program.launchFailed.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Game Launch Failed" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ゲームの起動に失敗しました" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "游戏启动失败" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "遊戲啟動失敗" } }
-      }
-    },
-    "program.launchFailed.message" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Wine exited with status %1$@.\\n%2$@" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Wine はステータス %1$@ で終了しました。\\n%2$@" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Wine 已以状态码 %1$@ 退出。\\n%2$@" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "Wine 已以狀態碼 %1$@ 結束。\\n%2$@" } }
-      }
-    },
-    "program.localeDetectionFailed.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Cannot Detect Game Locale" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ゲームの地域を検出できません" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法检测游戏区域" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法偵測遊戲區域" } }
-      }
-    },
-    "program.localeDetectionFailed.message" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "The game locale could not be selected automatically. Please choose it manually in the program settings." } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ゲームの地域を自動的に選択できません。プログラム設定で手動で選択してください。" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法自动选择程序区域，请手动选择。" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "無法自動選擇程式區域，請手動選擇。" } }
       }
     }
   },

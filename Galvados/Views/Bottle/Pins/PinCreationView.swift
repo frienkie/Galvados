@@ -148,7 +148,10 @@ struct PinCreationView: View {
             }
             .task {
                 if editingEntry == nil, let fileURL {
-                    await runAutoRecognition(for: fileURL)
+                    recognitionTask?.cancel()
+                    recognitionTask = Task {
+                        await runAutoRecognition(for: fileURL)
+                    }
                 }
             }
             .onDisappear {
@@ -207,15 +210,15 @@ struct PinCreationView: View {
                 TextField("pin.searchPlaceholder", text: $searchQuery)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
-                        Task { await searchManually() }
+                        startManualSearch()
                     }
 
                 Button {
-                    Task { await searchManually() }
+                    startManualSearch()
                 } label: {
                     Label("pin.searchButton", systemImage: "magnifyingglass")
                 }
-                .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRecognizing)
+                .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 if !candidates.isEmpty {
                     Button {
@@ -415,19 +418,28 @@ struct PinCreationView: View {
         }
     }
 
-    private func searchManually() async {
+    private func startManualSearch() {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        recognitionTask?.cancel()
+        recognitionTask = Task {
+            await searchManually(query: trimmed)
+        }
+    }
+
+    private func searchManually(query: String) async {
         enrichGeneration += 1
         let generation = enrichGeneration
         isRecognizing = true
-        let found = await GameMetadataService.search(query: trimmed)
+        for await partial in GameMetadataService.searchStream(query: query) {
+            guard !Task.isCancelled, generation == enrichGeneration else { return }
+            candidates = partial
+            if !partial.isEmpty {
+                showCandidates = true
+            }
+        }
         guard !Task.isCancelled, generation == enrichGeneration else { return }
         isRecognizing = false
-        candidates = found
-        if !found.isEmpty {
-            showCandidates = true
-        }
     }
 
     private func applyCandidate(_ candidate: GameMetadataCandidate) {

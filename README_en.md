@@ -46,6 +46,7 @@ Built upon <a href="https://github.com/frankea/Whisky"><b>Whisky</b></a> and dee
 - 🧩 **Auto-Detect Required Runtimes Toggle** - Automatically detects missing DLLs and runtime libraries and installs them via Winetricks with one click, saving you from manual error troubleshooting and environment setup
 - 🔊 **Audio Forwarding Toggle (Experimental)** - Automatically intercepts and forwards Wine's audio stream to dynamically follow the macOS default output device, completely fixing audio getting locked to the built-in speakers after system sleep/wake (requires audio recording permission; based on [Crossover-Sleep-Audio-fix](https://github.com/frienkie/Crossover-Sleep-Audio-fix))
 - 🖥️ **Emulated Resolution Switching Toggle (Experimental)** - Enables native `EmulateModeset` to virtualize low-resolution mode switches and scale proportionally, fixing games shrinking into the top-left corner in fullscreen and mouse coordinate offsets (has known issues awaiting upstream Wine fixes)
+- ✨ **Real-Time Super Resolution** - Choose between Standard, Native Retina, and Super Resolution display modes right in bottle settings, with built-in MetalFX, Anime4K, and ACNet algorithms to make older games and low-res artwork look sharper on Retina displays; supports live algorithm switching and an optional top-left FPS HUD overlay (requires Screen Recording permission)
 
 ### Graphics Backend Comparison (Runtime Modes)
 
@@ -80,6 +81,18 @@ However, the 32-bit/64-bit `winmm.dll` built into standard Wine runtimes only ex
 When **Enhanced Compatibility Mode** is enabled, Galvados seamlessly provides these legacy internal exports while preserving full native multimedia functionality:
 * **Patch-Free Direct Compatibility**: No need to manually hex-edit third-party translation patches or recompile proxy DLLs.
 * **Per-Bottle On-Demand Isolation**: Takes effect only in bottles where the toggle is enabled, leaving other game environments untouched.
+
+### ✨ Super Resolution
+
+Many classic visual novels run at lower native resolutions (such as 800×600 or 1280×720) and can look soft when scaled up on a Mac Retina display. By selecting **Super Resolution** under Display Mode in bottle settings, Galvados sharpens and upscales the game window by 2× in real time across all graphics backends—including older 2D titles (requires macOS Screen Recording permission on first use).
+
+| Algorithm | Look & Recommended Use |
+| :--- | :--- |
+| **MetalFX Spatial** | Powered by Apple MetalFX—fast, lightweight, and naturally balanced for everyday play |
+| **Anime4K** | Tuned for anime line art and illustrations, keeping character sprites crisp and clean—great for most visual novels |
+| **ACNet** | Smooths noise while keeping details gentle and clean—well suited for older, lower-resolution titles |
+
+You can switch algorithms on the fly while a game is running to compare results immediately, and optionally turn on **Show Super Resolution HUD** to see the active algorithm, output resolution, and live FPS in the top-left corner.
 
 ## Screenshots
 
@@ -171,6 +184,8 @@ Make sure you have the latest version of [Xcode](https://developer.apple.com/xco
 - **[WineHQ](https://www.winehq.org/)** - Providing the core compatibility layer for running Windows applications on Unix-like systems
 
 - **[DXMT](https://github.com/3Shain/dxmt)** / **[DXVK](https://github.com/doitsujin/dxvk)** - Providing open-source Direct3D graphics translation layers
+
+- **[Anime4K](https://github.com/bloc97/Anime4K)** / **[ACNetGLSL](https://github.com/TianZerL/ACNetGLSL)** - Providing open-source anime super-resolution shaders and weights
 
 - **[VNDB](https://vndb.org/)** / **[Bangumi](https://bangumi.tv/)** - Visual novel communities and metadata ecosystems
 

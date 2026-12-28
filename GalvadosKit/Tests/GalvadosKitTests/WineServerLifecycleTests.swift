@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import GalvadosKit
@@ -63,5 +64,14 @@ struct WineServerLifecycleTests {
             now: .now,
             idleTimeout: .seconds(300)
         ))
+    }
+
+    @Test func listAllProcessIDsEnumeratesFullProcessTableIncludingCurrentProcess() {
+        let estimated = Int(proc_listallpids(nil, 0))
+        let pids = Wine.listAllProcessIDs()
+        #expect(pids.contains(getpid()))
+        #expect(pids.contains(getppid()))
+        // proc_listallpids 返回值为 PID 个数而非字节数，返回数量应与预估处于同一量级
+        #expect(pids.count >= max(1, estimated / 2))
     }
 }

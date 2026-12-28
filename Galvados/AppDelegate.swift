@@ -43,6 +43,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 仅 GUI 主应用启用超分辨率覆层窗口支持，CLI 工具保持无头模式
+        WineWindowUpscaler.shared.enableHostSupport()
         Task { @MainActor in
             self.removeEmptyHelpMenu()
         }
@@ -76,6 +78,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        WineWindowUpscaler.shared.stopAll()
         // 退出 Galvados 时无条件同步终止所有容器与运行时残留的 Wine 进程
         Wine.terminateAllSynchronously(bottles: BottleVM.shared.bottles)
     }
